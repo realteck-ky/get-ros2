@@ -1,0 +1,84 @@
+name: Check Windows pixi installer
+
+# setup-windows.ps1 automates the official pixi-based Windows binary install
+# (issue #16). Two layers:
+#
+#   check (ubuntu): the deep suite tests/windows-pixi.sh runs on ubuntu with
+#     PowerShell 7 in mock mode, resolving the real ros2/ros2 release assets
+#     and digests and exercising download, SHA-256 mismatch, extraction
+#     flattening, and confirmation handling against fabricated archives. It
+#     skips honestly without pwsh or api.github.com access. GITHUB_TOKEN
+#     raises the API rate limit when present.
+#
+#   windows-2025 / windows-2022 (native): tests/windows-native.ps1 runs the
+#     installer through powershell.exe (Windows PowerShell 5.1, the README
+#     entrypoint) on real Windows. windows-2025 is build 26100, the Windows 11
+#     codebase, so the real OS gate must accept it and resolve the real
+#     release asset with its published digest over a real TLS stack;
+#     windows-2022 is build 20348, so the same gate must refuse it with E_OS
+#     and name the build. No case downloads the archive or installs pixi.
+#     This covers what mock mode structurally cannot: the host gate itself,
+#     Windows PowerShell 5.1 compatibility, and Windows path/PATHEXT
+#     semantics. Weekly + on changes. The full real-archive install lives
+#     in check-windows-e2e.yml (weekly, manual-dispatchable).
+on:
+  schedule:
+    - cron: '23 6 * * 1'
+  push:
+    paths:
+      - setup-windows.ps1
+      - tests/windows-pixi.sh
+      - tests/windows-native.ps1
+      - tests/fetch.sh
+      - tests/fetch-installer.sh
+      - .github/workflows/check-windows-pixi.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install PowerShell 7
+        run: |
+          set -eu
+          curl -fsSL https://packages.microsoft.com/keys/microsoft.asc | sudo gpg --dearmor -o /etc/apt/keyrings/microsoft-prod.gpg
+          echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/microsoft-prod.gpg] https://packages.microsoft.com/ubuntu/22.04/prod jammy main' | sudo tee /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends powershell
+          pwsh --version
+      - name: Validate setup-windows.ps1
+        run: bash tests/windows-pixi.sh
+      - name: Validate published-script download handling
+        # fetch-installer.sh validates setup-windows.ps1 as PowerShell (license
+        # header plus a non-executing parse), so the branch needs the pwsh
+        # installed above; the mock curl keeps the suite offline.
+        run: bash tests/fetch.sh unused setup-windows.ps1
+
+  windows:
+    name: Native ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # windows-2025: build 26100 (Windows 11 codebase) -> the OS gate must
+        # accept it. windows-2022: build 20348 -> the gate must refuse E_OS.
+        os: [windows-2025, windows-2022]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Validate the real OS gate on real Windows
+        shell: pwsh
+        run: ./tests/windows-native.ps1

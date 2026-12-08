@@ -43,6 +43,21 @@ jobs:
         run: |
           case "$UBUNTU_VERSION" in 22.04|24.04|26.04) ;; *) exit 1 ;; esac
           case "$INSTALLER_SOURCE" in repository|published) ;; *) exit 1 ;; esac
+      - name: Generate the scripts from data/ and lib/
+        run: |
+          sh build.sh
+          python3 tools/generate_tables.py --check
+          bash tests/data-consistency.sh
+      - name: Lint the workflow definitions
+        # tests/workflows.sh (in the container below) checks the repository
+        # invariants; actionlint checks GitHub's own semantics: expressions,
+        # contexts, script syntax inside run:, needs graphs. The installer
+        # pins the version and verifies the SHA-256 digest GitHub publishes;
+        # RUNNER_TEMP keeps the install sudo-free.
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          bash .github/scripts/install-actionlint.sh "$RUNNER_TEMP/bin" >/dev/null
+          "$RUNNER_TEMP/bin/actionlint"
       - name: Check the installer inside the target OS
         env:
           UBUNTU_VERSION: ${{ inputs.ubuntu }}
@@ -54,7 +69,7 @@ jobs:
             -e DEBIAN_FRONTEND=noninteractive -e INSTALLER_SOURCE \
             "ubuntu:$UBUNTU_VERSION" bash -euo pipefail -c '
               apt-get -o APT::Update::Error-Mode=any update
-              apt-get install -y --no-install-recommends shellcheck expect ca-certificates curl jq
+              apt-get install -y --no-install-recommends shellcheck expect ca-certificates curl jq python3 python3-yaml
               if [[ "$INSTALLER_SOURCE" == published ]]; then
                 bash tests/fetch-installer.sh /tmp/installer-under-test.sh
               else
@@ -62,12 +77,17 @@ jobs:
               fi
               shellcheck --shell=sh /tmp/installer-under-test.sh
               shellcheck --shell=sh setup-source.sh
+              shellcheck --shell=sh build.sh
               shellcheck --shell=bash tests/*.sh .github/scripts/*.sh
+              sh build.sh --check
+              bash tests/build-scripts.sh
+              bash tests/workflows.sh
               bash tests/release-deploy.sh
               bash tests/release-assets.sh
               bash tests/verify-download.sh
               bash tests/parallelism.sh
               bash tests/source-build-driver.sh
+              bash tests/upstream-nightly-gate.sh
               bash tests/cache-keys.sh
               bash tests/source-setup.sh
               bash tests/environment.sh

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run only inside a disposable Ubuntu container: prepare, build, and exercise ROS 2.
+# Run only inside a disposable Ubuntu or Debian container: prepare, build, and exercise ROS 2.
 set -euo pipefail
 [[ ${SOURCE_BUILD_TEST_CONTAINER:-} == 1 ]] || { echo 'Run this test in a disposable container with SOURCE_BUILD_TEST_CONTAINER=1.' >&2; exit 1; }
 directory=$(cd -- "$(dirname -- "$0")" && pwd)
@@ -13,14 +13,28 @@ phase=${SOURCE_BUILD_PHASE:-all}
 case "$phase" in all|prepare|build) ;; *) source_build_error 'SOURCE_BUILD_PHASE must be all, prepare, or build.'; exit 2 ;; esac
 setup_script=${1:-$directory/../setup-source.sh}
 # CI selects stable distributions explicitly; an unset value exercises Rolling's default.
-# shellcheck disable=SC1091
+# shellcheck source=tests/build-parallelism.sh
 source /etc/os-release
-case "$VERSION_ID:${SOURCE_BUILD_DISTRO:-}" in
-    22.04:|22.04:humble) distro=humble ;;
-    24.04:|24.04:jazzy) distro=jazzy ;;
-    26.04:) distro=rolling ;;
-    26.04:lyrical|26.04:rolling) distro=$SOURCE_BUILD_DISTRO ;;
-    *) echo 'Unsupported Ubuntu/source distribution combination.' >&2; exit 2 ;;
+case "${ID:?Unsupported container image:} $VERSION_ID:${SOURCE_BUILD_DISTRO:-}" in
+    ubuntu\ 22.04:|ubuntu\ 22.04:humble) distro=humble ;;
+    ubuntu\ 24.04:|ubuntu\ 24.04:jazzy) distro=jazzy ;;
+    ubuntu\ 26.04:) distro=rolling ;;
+    ubuntu\ 26.04:lyrical|ubuntu\ 26.04:rolling) distro=$SOURCE_BUILD_DISTRO ;;
+    debian\ 12:|debian\ 12:jazzy) distro=jazzy ;;
+    debian\ 13:) distro=rolling ;;
+    debian\ 13:lyrical|debian\ 13:rolling) distro=$SOURCE_BUILD_DISTRO ;;
+    fedora\ 43:|fedora\ 43:lyrical) distro=lyrical ;;
+    fedora\ 44:) distro=rolling ;;
+    fedora\ 44:lyrical|fedora\ 44:rolling) distro=$SOURCE_BUILD_DISTRO ;;
+    # Tumbleweed reports a snapshot date as VERSION_ID, so only its id identifies it.
+    opensuse-tumbleweed\ *) distro=${SOURCE_BUILD_DISTRO:-rolling} ;;
+    opensuse-leap\ 16.1:|opensuse-leap\ 16.1:lyrical) distro=lyrical ;;
+    # Arch Linux reports its image build date as VERSION_ID, so only its id identifies it.
+    arch\ *) distro=${SOURCE_BUILD_DISTRO:-rolling} ;;
+    # Alpine Linux reports a patch version, so the row matches the 3.25 prefix.
+    alpine\ 3.25*:) distro=rolling ;;
+    alpine\ 3.25*:lyrical|alpine\ 3.25*:rolling) distro=$SOURCE_BUILD_DISTRO ;;
+    *) echo 'Unsupported OS/source distribution combination.' >&2; exit 2 ;;
 esac
 setup_args=(--yes --distro "$distro")
 [[ -n ${SOURCE_BUILD_DISTRO:-} ]] || [[ $distro != rolling ]] || setup_args=(--yes)
@@ -31,8 +45,23 @@ esac
 if [[ $phase != build ]]; then
     cp "$setup_script" /tmp/source-setup-under-test.sh
     setup_script=/tmp/source-setup-under-test.sh
-    apt-get -o APT::Update::Error-Mode=any update
-    apt-get install -y --no-install-recommends sudo ca-certificates time
+    if [[ $ID == fedora ]]; then
+        # The setup script installs the ROS 2 toolchain; only these test helpers are extra.
+        # util-linux provides runuser, and time reports the build measurements.
+        dnf -y install sudo time util-linux
+    elif [[ $ID == opensuse-tumbleweed || $ID == opensuse-leap ]]; then
+        zypper --non-interactive -q refresh
+        zypper --non-interactive -q install -y sudo time util-linux shadow
+    elif [[ $ID == arch ]]; then
+        pacman -Sy --noconfirm
+        pacman -S --needed --noconfirm sudo time util-linux shadow
+    elif [[ $ID == alpine ]]; then
+        apk update --no-cache
+        apk add --no-cache --quiet sudo time util-linux shadow
+    else
+        apt-get -o APT::Update::Error-Mode=any update
+        apt-get install -y --no-install-recommends sudo ca-certificates time
+    fi
     if ! id builder >/dev/null 2>&1; then useradd --create-home --shell /bin/bash builder; fi
     printf 'builder ALL=(ALL) NOPASSWD:ALL\n' > /etc/sudoers.d/source-build-test
     chmod 440 /etc/sudoers.d/source-build-test
@@ -49,7 +78,8 @@ runuser -u builder -- env DISTRO="$distro" SKIP_KEYS="$skip" BUILD_HELPER="$dire
 set -euo pipefail
 cd "$HOME"
 export LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
-[[ $(locale charmap) == UTF-8 ]]
+# musl treats every locale as UTF-8 and ships no locale utility to confirm it.
+if command -v locale >/dev/null 2>&1; then [[ $(locale charmap) == UTF-8 ]]; fi
 packages=(demo_nodes_cpp demo_nodes_py ros2run)
 if [[ $BUILD_PHASE != build ]]; then
     mkdir -p "ros2_$DISTRO/src"

@@ -1,0 +1,83 @@
+name: Check the Alpine Linux target
+
+on:
+  workflow_call:
+    inputs:
+      alpine:
+        required: true
+        type: string
+      source:
+        required: true
+        type: string
+      distro:
+        type: string
+        default: ''
+
+      source_profile:
+        type: string
+        default: auto
+      source_package_workers:
+        type: string
+        default: ''
+      source_compiler_jobs:
+        type: string
+        default: ''
+
+      source_cache:
+        type: string
+        default: 'on'
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    name: Shell and failure checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Validate the test configuration
+        env:
+          ALPINE_RELEASE: ${{ inputs.alpine }}
+          INSTALLER_SOURCE: ${{ inputs.source }}
+          SOURCE_BUILD_DISTRO: ${{ inputs.distro }}
+        run: |
+          case "$ALPINE_RELEASE" in 3.25) ;; *) exit 1 ;; esac
+          case "$INSTALLER_SOURCE" in repository|published) ;; *) exit 1 ;; esac
+          case "$SOURCE_BUILD_DISTRO" in ''|lyrical|rolling) ;; *) exit 1 ;; esac
+      - name: Generate the scripts from data/ and lib/
+        run: |
+          sh build.sh
+          python3 tools/generate_tables.py --check
+          bash tests/data-consistency.sh
+      - name: Check the installer inside the target OS
+        env:
+          ALPINE_RELEASE: ${{ inputs.alpine }}
+          INSTALLER_SOURCE: ${{ inputs.source }}
+        run: |
+          mkdir _ci
+          # The Alpine base image ships busybox ash only, so the entry point script
+          # installs bash and shellcheck with apk before handing the suite over.
+          docker run --rm --init --dns 1.1.1.1 --dns 8.8.8.8 \
+            -v "$PWD:/workspace:ro" -v "$PWD/_ci:/artifacts" -w /workspace \
+            -e ALPINE_RELEASE -e INSTALLER_SOURCE \
+            "alpine:3.25" sh -eu /workspace/.github/scripts/alpine-check.sh
+      - name: Preserve the exact tested source script
+        uses: actions/upload-artifact@v7
+        with:
+          name: setup-source-alpine-${{ inputs.alpine }}-${{ inputs.source }}
+          path: _ci/setup-source.sh
+          retention-days: 1
+          if-no-files-found: error
+
+  # No source-build job: rosdistro's rosdep database has only a few hundred Alpine
+  # entries and none for python3-flake8-quotes, python3-osrf-pycommon,
+  # python3-pytest-timeout, python3-typing-extensions, python3-types-pyyaml, clang,
+  # liblttng-ust-dev, pybind11-dev, acl, benchmark, and nlohmann-json-dev, all of
+  # which the demo dependency closure requires. rosdep install therefore stops
+  # before compilation.
+  # tests/alpine-rosdep-keys.sh tracks those keys weekly and fails once all resolve;
+  # the driver, cache keys, and container image are already wired for alpine:3.25.

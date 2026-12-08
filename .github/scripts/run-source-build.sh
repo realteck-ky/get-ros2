@@ -1,14 +1,21 @@
 #!/usr/bin/env bash
 # Prepare a fresh environment, then build with optional compiler/download caches.
 set -euo pipefail
-case ${UBUNTU_VERSION:-} in 22.04|24.04|26.04) ;; *) echo 'UBUNTU_VERSION must be 22.04, 24.04, or 26.04.' >&2; exit 2 ;; esac
-case "$UBUNTU_VERSION:${SOURCE_BUILD_DISTRO:-}" in
-    22.04:|22.04:humble) distro=humble ;;
-    24.04:|24.04:jazzy) distro=jazzy ;;
-    26.04:|26.04:lyrical) distro=lyrical ;;
-    26.04:rolling) distro=rolling ;;
-    *) echo 'Unsupported Ubuntu/source distribution combination.' >&2; exit 2 ;;
-esac
+# SOURCE_BUILD_OS selects the container image family; UBUNTU_VERSION stays the
+# Ubuntu shorthand so existing callers keep working. The (OS, version) ->
+# distro mapping lives in exactly one place, resolve-source-target.sh; this
+# script only consumes it.
+os=${SOURCE_BUILD_OS:-ubuntu}
+os_version=${SOURCE_BUILD_OS_VERSION:-${UBUNTU_VERSION:-}}
+distro=$(bash "$(dirname "${BASH_SOURCE[0]}")/resolve-source-target.sh")
+# The container image to run: "$os:$os_version" everywhere except openSUSE and Arch Linux,
+# whose published images are named after the distribution rather than the data/ id.
+base_image=$os:$os_version
+if [[ $os == opensuse ]]; then
+    if [[ $os_version == tumbleweed ]]; then base_image=opensuse/tumbleweed:latest; else base_image=opensuse/leap:16.1; fi
+elif [[ $os == arch ]]; then
+    base_image=archlinux/archlinux:latest
+fi
 profile=${SOURCE_BUILD_PROFILE:-auto}
 cache=${SOURCE_BUILD_CACHE_MODE:-off}
 action=${SOURCE_BUILD_ACTION:-all}
@@ -22,6 +29,7 @@ if [[ $profile == benchmark ]]; then
     }
 fi
 installer=${1:?Usage: run-source-build.sh SETUP_SCRIPT}
+# shellcheck disable=SC2191  # the docker -e arguments are literal "NAME=value" strings.
 common=(--init -e SOURCE_BUILD_TEST_CONTAINER=1 -e DEBIAN_FRONTEND=noninteractive
     -v "$PWD:/workspace:ro" -w /workspace)
 # Azure DNS timed out on hosted runners; public resolvers answered in diagnostics.
@@ -29,7 +37,14 @@ common=(--init -e SOURCE_BUILD_TEST_CONTAINER=1 -e DEBIAN_FRONTEND=noninteractiv
 if [[ ${GITHUB_ACTIONS:-} == true ]]; then
     common+=(--dns 1.1.1.1 --dns 8.8.8.8)
 fi
+# shellcheck disable=SC2191  # the docker -e arguments are literal "NAME=value" strings.
 settings=(-e SOURCE_BUILD_WORKERS="${SOURCE_BUILD_WORKERS:-}" -e SOURCE_BUILD_JOBS="${SOURCE_BUILD_JOBS:-}" -e SOURCE_BUILD_DISTRO="$distro")
+# The Alpine base image ships busybox ash only, so install bash before the test script runs.
+# The prepared image keeps bash, so only the first phase pays for the installation.
+test_command=(bash)
+if [[ $os == alpine ]]; then
+    test_command=(sh -c 'apk add --no-cache --quiet bash >/dev/null; exec bash "$@"' sh)
+fi
 collect() {
     local container=$1 target="_ci/source-build/$1" item
     mkdir -p "$target"
@@ -41,7 +56,7 @@ collect() {
 # Keep the direct uncached invocation available for local checks.
 if [[ $action == all && $cache == off && $profile != benchmark ]]; then
     docker run --name source-build "${common[@]}" "${settings[@]}" -e SOURCE_BUILD_CACHE=off \
-        -e SOURCE_BUILD_PROFILE="$profile" "ubuntu:$UBUNTU_VERSION" bash tests/source-build.sh "$installer"
+        -e SOURCE_BUILD_PROFILE="$profile" "$base_image" "${test_command[@]}" tests/source-build.sh "$installer"
     exit 0
 fi
 image=get-ros2-source-benchmark
@@ -53,7 +68,7 @@ if [[ $action != build ]]; then
     [[ $profile != benchmark ]] || prepare_profile=auto
     docker run --name source-build-prepare "${common[@]}" "${settings[@]}" \
         -e SOURCE_BUILD_PHASE=prepare -e SOURCE_BUILD_CACHE="$prepare_cache" -e SOURCE_BUILD_PROFILE="$prepare_profile" \
-        "ubuntu:$UBUNTU_VERSION" bash tests/source-build.sh "$installer"
+        "$base_image" "${test_command[@]}" tests/source-build.sh "$installer"
     docker commit source-build-prepare "$image" >/dev/null
     collect source-build-prepare
     printf 'prepare_seconds=%s\n' "$((SECONDS - prepare_started))" > _ci/source-build/source-build-prepare/phase-metrics.txt
@@ -82,7 +97,7 @@ for mode in "${modes[@]}"; do
     if [[ $build_cache == on ]]; then mount=(-v "$PWD/_ci/source-cache:/cache"); fi
     docker run --name "$container" "${common[@]}" "${settings[@]}" "${mount[@]}" \
         -e SOURCE_BUILD_PHASE=build -e SOURCE_BUILD_PROFILE="$build_profile" -e SOURCE_BUILD_CACHE="$build_cache" \
-        "$image" bash tests/source-build.sh "$installer" || status=1
+        "$image" "${test_command[@]}" tests/source-build.sh "$installer" || status=1
     collect "$container"
     printf 'container_seconds=%s\n' "$((SECONDS - build_started))" > "_ci/source-build/$container/phase-metrics.txt"
     docker rm "$container" >/dev/null

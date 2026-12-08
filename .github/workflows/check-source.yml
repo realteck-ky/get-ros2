@@ -4,8 +4,23 @@ on:
   workflow_call:
     inputs:
       ubuntu:
-        required: true
         type: string
+        default: ''
+      debian:
+        type: string
+        default: ''
+      fedora:
+        type: string
+        default: ''
+      opensuse:
+        type: string
+        default: ''
+      arch:
+        type: string
+        default: ''
+      alpine:
+        type: string
+        default: ''
       source:
         required: true
         type: string
@@ -31,33 +46,60 @@ permissions:
   contents: read
 
 jobs:
+  upstream-gate:
+    name: Upstream nightly gate (${{ inputs.distro || 'stable' }}, ${{ inputs.alpine || inputs.arch || inputs.opensuse || inputs.fedora || inputs.debian || inputs.ubuntu }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      vectors: ${{ steps.gate.outputs.vectors }}
+      blocked: ${{ steps.gate.outputs.blocked }}
+    env:
+      SOURCE_BUILD_DISTRO: ${{ inputs.distro }}
+      SOURCE_BUILD_OS: ${{ inputs.alpine != '' && 'alpine' || (inputs.arch != '' && 'arch' || (inputs.opensuse != '' && 'opensuse' || (inputs.fedora != '' && 'fedora' || (inputs.debian != '' && 'debian' || 'ubuntu')))) }}
+      SOURCE_BUILD_OS_VERSION: ${{ inputs.alpine != '' && inputs.alpine || (inputs.arch != '' && inputs.arch || (inputs.opensuse != '' && inputs.opensuse || (inputs.fedora != '' && inputs.fedora || (inputs.debian != '' && inputs.debian || inputs.ubuntu)))) }}
+      # Temporary manual override (repository Actions variable); see
+      # .github/SOURCE_BUILD_CI.md.
+      SOURCE_BUILD_SKIP_UPSTREAM_GATE: ${{ vars.SOURCE_BUILD_SKIP_UPSTREAM_GATE }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Consult the official ROS 2 nightly build
+        id: gate
+        run: bash .github/scripts/upstream-nightly-gate.sh
+
   build:
-    name: Source build (${{ inputs.distro || 'stable' }}, ${{ matrix.arch }})
+    name: Source build (${{ inputs.distro || 'stable' }}, ${{ inputs.alpine || inputs.arch || inputs.opensuse || inputs.fedora || inputs.debian || inputs.ubuntu }}, ${{ matrix.arch }})
+    needs: upstream-gate
+    if: needs.upstream-gate.outputs.blocked != 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: ${{ (inputs.profile == 'benchmark' || inputs.cache_mode == 'benchmark') && 240 || 120 }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
+        include: ${{ fromJSON(needs.upstream-gate.outputs.vectors) }}
     env:
       SOURCE_BUILD_DISTRO: ${{ inputs.distro }}
+      SOURCE_BUILD_OS: ${{ inputs.alpine != '' && 'alpine' || (inputs.arch != '' && 'arch' || (inputs.opensuse != '' && 'opensuse' || (inputs.fedora != '' && 'fedora' || (inputs.debian != '' && 'debian' || 'ubuntu')))) }}
+      SOURCE_BUILD_OS_VERSION: ${{ inputs.alpine != '' && inputs.alpine || (inputs.arch != '' && inputs.arch || (inputs.opensuse != '' && inputs.opensuse || (inputs.fedora != '' && inputs.fedora || (inputs.debian != '' && inputs.debian || inputs.ubuntu)))) }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Select the source setup script
+        # The supported (OS, version, distro) combinations live in exactly one
+        # place: .github/scripts/resolve-source-target.sh. This step only asks
+        # it whether the combination is supported, so a new platform is added
+        # by editing that script, never a colon-joined case pattern here.
         env:
           INSTALLER_SOURCE: ${{ inputs.source }}
-          UBUNTU_VERSION: ${{ inputs.ubuntu }}
         run: |
-          case "$UBUNTU_VERSION" in 22.04|24.04|26.04) ;; *) exit 1 ;; esac
+          bash .github/scripts/resolve-source-target.sh > /dev/null
           mkdir -p _ci/source-input
           case "$INSTALLER_SOURCE" in
-            repository) cp setup-source.sh _ci/source-input/setup-source.sh ;;
+            repository)
+              sh build.sh
+              cp setup-source.sh _ci/source-input/setup-source.sh ;;
             published) bash tests/fetch-installer.sh _ci/source-input/setup-source.sh setup-source.sh ;;
             *) exit 1 ;;
           esac
@@ -117,15 +159,13 @@ jobs:
         run: bash .github/scripts/run-source-build.sh /workspace/_ci/source-input/setup-source.sh
       - name: Collect source revisions and build logs
         if: always()
-        env:
-          UBUNTU_VERSION: ${{ inputs.ubuntu }}
         run: |
-          case "$UBUNTU_VERSION" in
-            22.04) distro=humble ;;
-            24.04) distro=jazzy ;;
-            26.04) distro=lyrical ;;
-            *) exit 1 ;;
-          esac
+          # Same single source of truth as the "Select the source setup
+          # script" step: resolve-source-target.sh derives the distro from
+          # SOURCE_BUILD_OS / SOURCE_BUILD_OS_VERSION (job-level env). The
+          # fallback keeps the summary collection working even when the
+          # combination is unexpected, because this step runs with always().
+          distro=$(bash .github/scripts/resolve-source-target.sh 2>/dev/null || true)
           distro=${SOURCE_BUILD_DISTRO:-$distro}
           mkdir -p _ci/source-build
           for container in source-build source-build-prepare source-build-baseline source-build-auto source-build-low-memory source-build-normal source-build-no-cache source-build-cold source-build-warm; do
@@ -190,6 +230,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: source-build-${{ inputs.ubuntu }}-${{ inputs.distro || 'stable' }}-${{ matrix.arch }}
+          name: source-build-${{ inputs.opensuse || inputs.fedora || inputs.debian || inputs.ubuntu }}-${{ inputs.distro || 'stable' }}-${{ matrix.arch }}
           path: _ci/source-build
           retention-days: 7
