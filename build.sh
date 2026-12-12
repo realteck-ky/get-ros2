@@ -122,13 +122,22 @@ generate_to() {
 }
 
 usage() {
-    printf 'usage: sh build.sh [--check]\n'
+    printf 'usage: sh build.sh [--check | --print-manifest]\n'
 }
 
 case "${1:-}" in
     '')
         generate_to "$ROOT"
         printf 'build.sh: generated install.sh and setup-source.sh\n'
+        ;;
+    --print-manifest)
+        # Emit "<target>\t<fragment>" lines in concatenation order.
+        for fragment in $install_fragments; do
+            printf 'install.sh\t%s\n' "$fragment"
+        done
+        for fragment in $source_fragments; do
+            printf 'setup-source.sh\t%s\n' "$fragment"
+        done
         ;;
     --check)
         [ "$#" -eq 1 ] || { usage; exit 2; }
