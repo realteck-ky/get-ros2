@@ -1,4 +1,4 @@
-setup_repository() {
+apt_setup_repository() {
     if [ "$DRY_RUN" -eq 0 ] &&
         [ "$(dpkg-query -W -f='${db:Status-Status}' ros2-apt-source 2>/dev/null)" = installed ]; then
         REPOSITORY_VERSION=$(dpkg-query -W -f='${Version}' ros2-apt-source 2>/dev/null)

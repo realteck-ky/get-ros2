@@ -21,7 +21,8 @@ config-table validation, on every push.
 | --- | --- |
 | `scripts/core/` | shared code: output helpers, `run`/`run_root`, cleanup, entrypoints |
 | `scripts/bootstrap/` | usage, argument parsing, platform detection, confirmation |
-| `scripts/pkgmgr/<mgr>/` | one directory per package manager (`apt` today) |
+| `scripts/pkgmgr/<mgr>/` | one adapter per package manager (`apt` today) |
+| `scripts/pkgmgr/pkg-dispatch.sh` | generated `pkg_*` dispatcher (the seam) |
 | `scripts/features/` | install / diagnose / source-build features |
 | `config/platforms.sh` | OS rows, per-release rows (distro, codename, bootstrap sha256, status), supported architectures |
 | `config/distros.sh` | distro availability, dev-tools packages, rosdep skip-keys |
@@ -33,6 +34,26 @@ entry-point-neutral shared code. Fragment hygiene (checked by the test
 suite): no shebang except the per-entry-point header, no surrounding blank
 lines, trailing newline, and no runtime reference to `scripts/`, `config/`,
 or `build.sh` — the published scripts stay single-file self-contained.
+
+## The package-manager seam
+
+The feature layer (`install-ros.sh`, `prepare-source-environment.sh`) never
+calls `apt-get` or an `apt_*` function directly. It calls the neutral
+operations below, and `detect_platform` sets `PKG_MGR` from the `os_row`
+table so the generated dispatcher routes each call to the selected adapter:
+
+| Feature-layer call | Adapter function (apt) |
+| --- | --- |
+| `pkg_update <step>` | `apt_update` |
+| `pkg_install <step> <pkg>...` | `apt_install` |
+| `pkg_upgrade <step> <pkg>...` | `apt_upgrade` (installs `--only-upgrade`) |
+| `pkg_enable_repository <step> <name>` | `apt_enable_repository` |
+| `setup_repository` | `apt_setup_repository` (bootstrap the ROS 2 repo) |
+
+Adapters implement the same signature: `$1` is the human-readable step name
+passed to `run_root`, the rest are arguments. `build.sh` refuses to generate
+when a `PKG_MGR` named by `os_row` has no adapter defining every operation,
+so a new package manager cannot half-work.
 
 ## Markers
 
@@ -47,8 +68,11 @@ surviving into the output fails the build.
 | `#@wsl_versions@` | "Ubuntu 22.04, 24.04, or 26.04" | supported rows |
 | `#@distro_whitelist install@` / `... source@` | `--distro` acceptance case | `distro_row` |
 | `#@distro_tools@` | per-distro dev-tools package case | `distro_tools` |
-| `#@skip_keys@ | `rosdep install --skip-keys` arguments | `skip_keys` |
+| `#@skip_keys@` | `rosdep install --skip-keys` arguments | `skip_keys` |
 | `#@bootstrap_version@` | bootstrap package version | `bootstrap_version` |
+| `#@pkg_mgr_case@` | `case "$ID"` setting `PKG_MGR` per OS | `os_row` |
+| `#@pkg_dispatch@` | one `pkg_<op>` dispatcher per operation | `os_row`, `PKG_OPS` |
+| `#@pkg_repository_dispatch@` | `setup_repository` dispatcher | `os_row` |
 
 ## Adding a supported release (same OS, e.g. Ubuntu 28.04)
 
@@ -67,17 +91,18 @@ surviving into the output fails the build.
 
 The layer structure is ready, but only Ubuntu/apt is implemented so far:
 
-1. `config/platforms.sh`: `os_row <id> <Display Name>`, `platform_row`s, and
-   `arch_row <id> <arch>...`.
-2. `scripts/pkgmgr/<mgr>/`: a new directory with `<mgr>.sh`
-   (`<mgr>_install` / `<mgr>_refresh` wrappers) plus any
-   `repository-*.sh`, modelled on `scripts/pkgmgr/apt/`.
-3. `scripts/bootstrap/detect-<os>-*.sh`: OS discrimination
-   (`/etc/os-release` `$ID` branch) and register the fragments in the
-   `install_fragments` / `source_fragments` lists in `build.sh` at the same
-   relative positions as the Ubuntu ones.
-4. Derived messages (unsupported-OS text, usage lists) come from the config
-   tables; only genuinely OS-specific text needs new fragments.
+1. `config/platforms.sh`: `os_row <id> <Display Name> <pkg mgr>`,
+   `platform_row`s, and `arch_row <id> <arch>...`. `<pkg mgr>` must be a name
+   listed in `PLATFORM_PKG_MGRS` in `build.sh` (add it there first).
+2. `scripts/pkgmgr/<mgr>/<mgr>.sh`: a new adapter defining every operation in
+   `PKG_OPS` (`update`, `install`, `upgrade`, `enable_repository`) plus
+   `<mgr>_setup_repository` (bootstrap the ROS 2 repo). Model it on
+   `scripts/pkgmgr/apt/`. Register the fragment in both manifests in `build.sh`.
+3. `scripts/bootstrap/detect-platform-*.sh`: add a `/etc/os-release` `$ID`
+   branch for the OS. `PKG_MGR` is set automatically from `os_row` via the
+   `#@pkg_mgr_case@` marker, so no per-OS dispatch code is written by hand.
+4. Derived messages (unsupported-OS text, usage lists, the dispatcher) come
+   from the config tables; only genuinely OS-specific text needs new fragments.
 5. `sh build.sh && bash tests/build-scripts.sh`, then per-OS suites under
    `tests/` in a real container for that OS.
 

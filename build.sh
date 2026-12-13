@@ -45,6 +45,7 @@ features/diagnose-install.sh
 core/run.sh
 core/run-root.sh
 pkgmgr/apt/apt.sh
+pkgmgr/pkg-dispatch.sh
 pkgmgr/apt/repository-install.sh
 features/install-ros.sh
 core/entrypoint-install.sh
@@ -65,6 +66,7 @@ features/diagnose-source.sh
 core/run.sh
 core/run-root.sh
 pkgmgr/apt/apt.sh
+pkgmgr/pkg-dispatch.sh
 pkgmgr/apt/repository-source.sh
 bootstrap/select-user-source.sh
 core/run-user-source.sh
@@ -77,6 +79,13 @@ fail() {
     printf 'build.sh: %s\n' "$1" >&2
     exit 1
 }
+
+# Package managers the generated pkg_* dispatch may route to. An adapter
+# lives in scripts/pkgmgr/<mgr>/<mgr>.sh, implements every operation in
+# PKG_OPS plus <mgr>_setup_repository, and is listed in both manifests;
+# the feature layer only ever calls pkg_* functions and setup_repository.
+PLATFORM_PKG_MGRS='apt'
+PKG_OPS='update install upgrade enable_repository'
 
 # ---------------------------------------------------------------- config ---
 
@@ -116,6 +125,12 @@ bootstrap_version=$(printf '%s\n' "$bootstrap_data" |
 os_exists() {
     printf '%s\n' "$platform_data" |
         grep -Eq "^os_row $1( |$)"
+}
+
+# Package managers actually used by the os_row table, in first-seen order.
+unique_pkg_mgrs() {
+    printf '%s\n' "$platform_data" |
+        awk '$1 == "os_row" { print $4 }' | awk '!seen[$0]++'
 }
 
 os_display_name() {
@@ -209,8 +224,12 @@ validate_config() {
         kind=$1; shift
         case "$kind" in
             os_row)
-                [ "$#" -eq 2 ] ||
-                    fail "os_row takes exactly <id> <display name>: $row"
+                [ "$#" -eq 3 ] ||
+                    fail "os_row takes exactly <id> <display name> <pkg mgr>: $row"
+                case " $PLATFORM_PKG_MGRS " in
+                    *" $3 "*) ;;
+                    *) fail "os_row $1 uses unknown pkg mgr: $3" ;;
+                esac
                 ;;
             platform_row)
                 [ "$#" -ge 6 ] || fail "platform_row needs at least 6 fields: $row"
@@ -363,8 +382,34 @@ validate_cross_references() {
     rm -f "$tmpdist"
 }
 
+validate_pkg_adapters() {
+    # Every package manager used by an os_row must ship an adapter that
+    # implements every pkg_* operation, plus the ROS 2 repository bootstrap
+    # somewhere under its directory (apt keeps setup_repository in the
+    # per-entry-point repository-{install,source}.sh fragments).
+    for mgr in $(unique_pkg_mgrs); do
+        adapter=$SCRIPTS/pkgmgr/$mgr/$mgr.sh
+        [ -f "$adapter" ] || fail "pkg mgr $mgr has no adapter: scripts/pkgmgr/$mgr/$mgr.sh"
+        for op in $PKG_OPS; do
+            grep -q "^${mgr}_${op}()" "$adapter" ||
+                fail "adapter scripts/pkgmgr/$mgr/$mgr.sh is missing ${mgr}_${op}()"
+        done
+        find "$SCRIPTS/pkgmgr/$mgr" -name '*.sh' -exec grep -l \
+            "^${mgr}_setup_repository()" {} + | grep -q . ||
+            fail "pkg mgr $mgr never defines ${mgr}_setup_repository() under scripts/pkgmgr/$mgr/"
+    done
+    # Each entry point must derive PKG_MGR from the os_row table so the
+    # dispatcher is always configured before any pkg_* call runs.
+    for target in install source; do
+        grep -q '^ *#@pkg_mgr_case@$' \
+            "$SCRIPTS/bootstrap/detect-platform-$target.sh" ||
+            fail "scripts/bootstrap/detect-platform-$target.sh is missing the #@pkg_mgr_case@ marker"
+    done
+}
+
 validate_config
 validate_cross_references
+validate_pkg_adapters
 
 # ------------------------------------------------------------ rendering ---
 
@@ -431,6 +476,35 @@ render_os_dispatch() {
         awk '$1 == "os_row" { printf "        %s) detect_%s ;;\n", $2, $2 }'
 }
 
+# The package manager for the detected distribution, derived from os_row so a
+# new OS selects its adapter without editing the detection fragment.
+render_pkg_mgr_case() {
+    printf '    case "$ID" in\n'
+    printf '%s\n' "$platform_data" |
+        awk '$1 == "os_row" { printf "        %s) PKG_MGR=%s ;;\n", $2, $4 }'
+    printf '    esac\n'
+}
+
+# One pkg_<op> dispatcher per package-manager operation. The feature layer
+# calls only these; each arm forwards to the <mgr>_<op> adapter function.
+render_pkg_dispatch() {
+    mgrs=$(unique_pkg_mgrs)
+    for op in $PKG_OPS; do
+        printf 'pkg_%s() {\n    case "$PKG_MGR" in\n' "$op"
+        printf '%s\n' "$mgrs" |
+            awk -v op="$op" '{ printf "        %s) %s_%s \"$@\" ;;\n", $1, $1, op }'
+        printf '    esac\n}\n'
+    done
+}
+
+# setup_repository is the per-OS bootstrap of the ROS 2 package repository;
+# it dispatches to <mgr>_setup_repository like the other operations.
+render_pkg_repository_dispatch() {
+    printf 'setup_repository() {\n    case "$PKG_MGR" in\n'
+    unique_pkg_mgrs | awk '{ printf "        %s) %s_setup_repository ;;\n", $1, $1 }'
+    printf '    esac\n}\n'
+}
+
 render_distro_whitelist() {
     mode=$1
     names=$(distro_names "$mode")
@@ -494,6 +568,9 @@ render_line() {
                 platform_case) render_platform_case "$argument" ;;
                 arch_case) render_arch_case "$argument" ;;
                 os_dispatch) render_os_dispatch ;;
+                pkg_mgr_case) render_pkg_mgr_case ;;
+                pkg_dispatch) render_pkg_dispatch ;;
+                pkg_repository_dispatch) render_pkg_repository_dispatch ;;
                 distro_whitelist) render_distro_whitelist "$argument" ;;
                 distro_tools) render_distro_tools ;;
                 skip_keys) render_skip_keys ;;

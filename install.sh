@@ -123,6 +123,9 @@ detect_platform() {
     # shellcheck disable=SC1091
     . /etc/os-release
     [ "$ID" = ubuntu ] || die E_OS "Unsupported distribution: ${PRETTY_NAME:-$ID}. This installer uses official Ubuntu LTS deb packages and does not support Debian, RHEL-based distributions, or Ubuntu derivatives. Official instructions: https://docs.ros.org/en/rolling/Installation.html" 3
+    case "$ID" in
+        ubuntu) PKG_MGR=apt ;;
+    esac
     case "$VERSION_ID" in
         22.04)
             EXPECTED_DISTRO=humble; CODENAME=jammy
@@ -321,7 +324,54 @@ apt_install() {
         -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install "$@"
 }
 
+apt_upgrade() {
+    INSTALL_STEP=$1
+    shift
+    run_root "$INSTALL_STEP" apt-get -y --no-remove -o DPkg::Lock::Timeout=60 \
+        -o Dpkg::Use-Pty=0 -o Dpkg::Options::=--force-confdef \
+        -o Dpkg::Options::=--force-confold -o Acquire::Retries=3 \
+        -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
+        install --only-upgrade "$@"
+}
+
+apt_enable_repository() {
+    ENABLE_STEP=$1
+    shift
+    run_root "$ENABLE_STEP" add-apt-repository --yes --no-update "$@"
+}
+
+# Generated dispatcher: the feature layer calls only pkg_* and
+# setup_repository, so the package manager is selected by detect_platform
+# (PKG_MGR) rather than hard-coded. The arms come from the os_row table in
+# config/platforms.sh; each forwards to the <mgr>_* adapter under
+# scripts/pkgmgr/<mgr>/.
+pkg_update() {
+    case "$PKG_MGR" in
+        apt) apt_update "$@" ;;
+    esac
+}
+pkg_install() {
+    case "$PKG_MGR" in
+        apt) apt_install "$@" ;;
+    esac
+}
+pkg_upgrade() {
+    case "$PKG_MGR" in
+        apt) apt_upgrade "$@" ;;
+    esac
+}
+pkg_enable_repository() {
+    case "$PKG_MGR" in
+        apt) apt_enable_repository "$@" ;;
+    esac
+}
 setup_repository() {
+    case "$PKG_MGR" in
+        apt) apt_setup_repository ;;
+    esac
+}
+
+apt_setup_repository() {
     if [ "$DRY_RUN" -eq 0 ] &&
         [ "$(dpkg-query -W -f='${db:Status-Status}' ros2-apt-source 2>/dev/null)" = installed ]; then
         say 'Using the installed ros2-apt-source package.'
@@ -340,23 +390,23 @@ setup_repository() {
 }
 
 install_ros() {
-    apt_update 'Update Ubuntu package indexes'
-    apt_install 'Install prerequisite packages' ca-certificates curl locales software-properties-common
+    pkg_update 'Update Ubuntu package indexes'
+    pkg_install 'Install prerequisite packages' ca-certificates curl locales software-properties-common
     run_root 'Generate the UTF-8 locale' locale-gen en_US.UTF-8
     # Only this process uses this locale; preserve the user's system-wide locale.
     LANG=en_US.UTF-8
     export LANG
-    run_root 'Enable Ubuntu Universe' add-apt-repository --yes --no-update universe
+    pkg_enable_repository 'Enable Ubuntu Universe' universe
     setup_repository
-    apt_update 'Update package indexes including ROS 2'
+    pkg_update 'Update package indexes including ROS 2'
     if [ "$DISTRO" = humble ]; then
         # https://github.com/ros2/ros2/issues/1272 (early Ubuntu 22.04 images)
-        apt_install 'Upgrade systemd and udev packages on Ubuntu 22.04' \
-            --only-upgrade systemd systemd-sysv udev libudev1 libsystemd0
+        pkg_upgrade 'Upgrade systemd and udev packages on Ubuntu 22.04' \
+            systemd systemd-sysv udev libudev1 libsystemd0
     fi
     set -- "ros-$DISTRO-$VARIANT"
     if [ "$WITH_DEV_TOOLS" -eq 1 ]; then set -- "$@" ros-dev-tools; fi
-    apt_install "Install ROS 2 $DISTRO" "$@"
+    pkg_install "Install ROS 2 $DISTRO" "$@"
     # The child sh expands $1 after receiving the setup path as an argument.
     # shellcheck disable=SC2016
     run 'Verify the ROS 2 command' env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \

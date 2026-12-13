@@ -184,6 +184,36 @@ config_probe 'unknown row kind' distros.sh \
     's/^skip_keys jazzy/skipkeyz jazzy/' 'unknown row kind in distros table'
 ok 'malformed config rows abort the build with a named reason'
 
+# 12b. Package-manager seam guards: the dispatcher must stay wired.
+copy_repo "$sandbox/pkgmgr"
+sed -i 's/^os_row ubuntu Ubuntu apt$/os_row ubuntu Ubuntu dnf/' \
+    "$sandbox/pkgmgr/config/platforms.sh"
+sh "$sandbox/pkgmgr/build.sh" --check >/dev/null 2>"$sandbox/pkgmgr.err" &&
+    fail 'an unknown pkg mgr in os_row was accepted'
+grep -q 'unknown pkg mgr: dnf' "$sandbox/pkgmgr.err" ||
+    fail 'the pkg mgr guard named the wrong problem'
+copy_repo "$sandbox/pkgmgr2"
+sed -i '/^apt_enable_repository()/,/^}/d' "$sandbox/pkgmgr2/scripts/pkgmgr/apt/apt.sh"
+sh "$sandbox/pkgmgr2/build.sh" --check >/dev/null 2>"$sandbox/pkgmgr2.err" &&
+    fail 'an adapter missing apt_enable_repository() was accepted'
+grep -q 'missing apt_enable_repository()' "$sandbox/pkgmgr2.err" ||
+    fail 'the adapter completeness guard named the wrong problem'
+copy_repo "$sandbox/pkgmgr3"
+sed -i '/^apt_setup_repository()/,/^}/d' \
+    "$sandbox/pkgmgr3/scripts/pkgmgr/apt/repository-install.sh" \
+    "$sandbox/pkgmgr3/scripts/pkgmgr/apt/repository-source.sh"
+sh "$sandbox/pkgmgr3/build.sh" --check >/dev/null 2>"$sandbox/pkgmgr3.err" &&
+    fail 'a pkg mgr without apt_setup_repository() was accepted'
+grep -q 'never defines apt_setup_repository' "$sandbox/pkgmgr3.err" ||
+    fail 'the repository bootstrap guard named the wrong problem'
+copy_repo "$sandbox/pkgmgr4"
+sed -i '/#@pkg_mgr_case@/d' "$sandbox/pkgmgr4/scripts/bootstrap/detect-platform-install.sh"
+sh "$sandbox/pkgmgr4/build.sh" --check >/dev/null 2>"$sandbox/pkgmgr4.err" &&
+    fail 'a detect fragment without the pkg_mgr_case marker was accepted'
+grep -q 'missing the #@pkg_mgr_case@ marker' "$sandbox/pkgmgr4.err" ||
+    fail 'the detection wiring guard named the wrong problem'
+ok 'the pkg_* dispatch seam refuses unknown managers and missing adapters'
+
 # 13. Table-driven extension: a new supported row must appear in both
 # generated detection tables and in the derived messages.
 copy_repo "$sandbox/extend"

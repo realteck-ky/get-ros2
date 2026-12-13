@@ -14,6 +14,7 @@ detect_platform() {
     # shellcheck disable=SC1091
     . /etc/os-release
     [ "$ID" = ubuntu ] || die E_OS "Unsupported distribution: ${PRETTY_NAME:-$ID}. This installer uses official Ubuntu LTS deb packages and does not support Debian, RHEL-based distributions, or Ubuntu derivatives. Official instructions: https://docs.ros.org/en/rolling/Installation.html" 3
+    #@pkg_mgr_case@
     #@platform_case ubuntu@
     RELEASE_CODENAME=${UBUNTU_CODENAME:-${VERSION_CODENAME:-}}
     [ -z "$RELEASE_CODENAME" ] || [ "$RELEASE_CODENAME" = "$CODENAME" ] ||

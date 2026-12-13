@@ -1,9 +1,11 @@
 # Platform table, read by build.sh only (never at runtime).
 #
 # Row kinds (fields are single-space separated):
-#   os_row <id> <display name>
+#   os_row <id> <display name> <pkg mgr>
 #       One row per supported operating system family. <id> is matched
-#       against ID from /etc/os-release.
+#       against ID from /etc/os-release. <pkg mgr> selects the adapter
+#       under scripts/pkgmgr/<pkg mgr>/ that the generated pkg_* dispatch
+#       routes to; build.sh only accepts names listed in PLATFORM_PKG_MGRS.
 #   platform_row <id> <version> <distro> <codename> <bootstrap sha256> supported [rolling]
 #       One row per supported OS release. <version> is matched against
 #       VERSION_ID; <distro> is the ROS 2 release whose packages are built
@@ -24,7 +26,7 @@
 # eol); the detection table, the unsupported-version message, and the
 # Windows/WSL guidance line update automatically.
 
-os_row ubuntu Ubuntu
+os_row ubuntu Ubuntu apt
 
 platform_row ubuntu 22.04 humble jammy 110b9a462d55252decb8b7c816f61c2ba0d9890ce5fb93ac504e97cae5860d76 supported
 platform_row ubuntu 24.04 jazzy noble f31d84adf5054c7d60ded0e82c0f776a77ea33af53d08f40b9ad7c94cca55296 supported

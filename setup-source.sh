@@ -115,6 +115,9 @@ detect_platform() {
     # shellcheck disable=SC1091
     . /etc/os-release
     [ "$ID" = ubuntu ] || die E_OS "Unsupported distribution: ${PRETTY_NAME:-$ID}. This installer uses official Ubuntu LTS deb packages and does not support Debian, RHEL-based distributions, or Ubuntu derivatives. Official instructions: https://docs.ros.org/en/rolling/Installation.html" 3
+    case "$ID" in
+        ubuntu) PKG_MGR=apt ;;
+    esac
     case "$VERSION_ID" in
         22.04)
             EXPECTED_DISTRO=humble; CODENAME=jammy
@@ -326,7 +329,54 @@ apt_install() {
         -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 install "$@"
 }
 
+apt_upgrade() {
+    INSTALL_STEP=$1
+    shift
+    run_root "$INSTALL_STEP" apt-get -y --no-remove -o DPkg::Lock::Timeout=60 \
+        -o Dpkg::Use-Pty=0 -o Dpkg::Options::=--force-confdef \
+        -o Dpkg::Options::=--force-confold -o Acquire::Retries=3 \
+        -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30 \
+        install --only-upgrade "$@"
+}
+
+apt_enable_repository() {
+    ENABLE_STEP=$1
+    shift
+    run_root "$ENABLE_STEP" add-apt-repository --yes --no-update "$@"
+}
+
+# Generated dispatcher: the feature layer calls only pkg_* and
+# setup_repository, so the package manager is selected by detect_platform
+# (PKG_MGR) rather than hard-coded. The arms come from the os_row table in
+# config/platforms.sh; each forwards to the <mgr>_* adapter under
+# scripts/pkgmgr/<mgr>/.
+pkg_update() {
+    case "$PKG_MGR" in
+        apt) apt_update "$@" ;;
+    esac
+}
+pkg_install() {
+    case "$PKG_MGR" in
+        apt) apt_install "$@" ;;
+    esac
+}
+pkg_upgrade() {
+    case "$PKG_MGR" in
+        apt) apt_upgrade "$@" ;;
+    esac
+}
+pkg_enable_repository() {
+    case "$PKG_MGR" in
+        apt) apt_enable_repository "$@" ;;
+    esac
+}
 setup_repository() {
+    case "$PKG_MGR" in
+        apt) apt_setup_repository ;;
+    esac
+}
+
+apt_setup_repository() {
     if [ "$DRY_RUN" -eq 0 ] &&
         [ "$(dpkg-query -W -f='${db:Status-Status}' ros2-apt-source 2>/dev/null)" = installed ]; then
         REPOSITORY_VERSION=$(dpkg-query -W -f='${Version}' ros2-apt-source 2>/dev/null)
@@ -389,16 +439,16 @@ prepare_source_environment() {
     # shellcheck disable=SC2016
     run_user 'Check the developer home directory' sh -c \
         'test -d "$HOME" && test -w "$HOME" || { echo "Permission denied: HOME must be an existing writable directory" >&2; exit 1; }'
-    apt_update 'Update Ubuntu package indexes'
-    apt_install 'Install prerequisite packages' ca-certificates curl locales software-properties-common
+    pkg_update 'Update Ubuntu package indexes'
+    pkg_install 'Install prerequisite packages' ca-certificates curl locales software-properties-common
     run_root 'Generate the UTF-8 locale' locale-gen en_US.UTF-8
     # Keep setup diagnostics in C; the printed build steps activate the generated locale.
-    run_root 'Enable Ubuntu Universe' add-apt-repository --yes --no-update universe
+    pkg_enable_repository 'Enable Ubuntu Universe' universe
     setup_repository
-    apt_update 'Update package indexes including ROS 2'
+    pkg_update 'Update package indexes including ROS 2'
     if [ "$DISTRO" = humble ]; then
-        apt_install 'Upgrade systemd and udev packages on Ubuntu 22.04' \
-            --only-upgrade systemd systemd-sysv udev libudev1 libsystemd0
+        pkg_upgrade 'Upgrade systemd and udev packages on Ubuntu 22.04' \
+            systemd systemd-sysv udev libudev1 libsystemd0
     fi
     # Follow each distribution's official Ubuntu source-build prerequisites.
     set -- build-essential cmake git python3-pip python3-pytest-cov ros-dev-tools
@@ -415,7 +465,7 @@ prepare_source_environment() {
             python3-pytest-repeat python3-pytest-rerunfailures python3-pytest-runner \
             python3-pytest-timeout ;;
     esac
-    apt_install "Install development tools for ROS 2 $DISTRO source builds" "$@"
+    pkg_install "Install development tools for ROS 2 $DISTRO source builds" "$@"
     # shellcheck disable=SC2016
     run_user 'Verify the source-build tools' sh -c \
         'for tool in cc c++ cmake git rosdep vcs colcon; do command -v "$tool" || exit 1; done; rosdep --version && vcs --version && colcon --help'

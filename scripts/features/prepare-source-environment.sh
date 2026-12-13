@@ -4,21 +4,21 @@ prepare_source_environment() {
     # shellcheck disable=SC2016
     run_user 'Check the developer home directory' sh -c \
         'test -d "$HOME" && test -w "$HOME" || { echo "Permission denied: HOME must be an existing writable directory" >&2; exit 1; }'
-    apt_update 'Update Ubuntu package indexes'
-    apt_install 'Install prerequisite packages' ca-certificates curl locales software-properties-common
+    pkg_update 'Update Ubuntu package indexes'
+    pkg_install 'Install prerequisite packages' ca-certificates curl locales software-properties-common
     run_root 'Generate the UTF-8 locale' locale-gen en_US.UTF-8
     # Keep setup diagnostics in C; the printed build steps activate the generated locale.
-    run_root 'Enable Ubuntu Universe' add-apt-repository --yes --no-update universe
+    pkg_enable_repository 'Enable Ubuntu Universe' universe
     setup_repository
-    apt_update 'Update package indexes including ROS 2'
+    pkg_update 'Update package indexes including ROS 2'
     if [ "$DISTRO" = humble ]; then
-        apt_install 'Upgrade systemd and udev packages on Ubuntu 22.04' \
-            --only-upgrade systemd systemd-sysv udev libudev1 libsystemd0
+        pkg_upgrade 'Upgrade systemd and udev packages on Ubuntu 22.04' \
+            systemd systemd-sysv udev libudev1 libsystemd0
     fi
     # Follow each distribution's official Ubuntu source-build prerequisites.
     set -- build-essential cmake git python3-pip python3-pytest-cov ros-dev-tools
     #@distro_tools@
-    apt_install "Install development tools for ROS 2 $DISTRO source builds" "$@"
+    pkg_install "Install development tools for ROS 2 $DISTRO source builds" "$@"
     # shellcheck disable=SC2016
     run_user 'Verify the source-build tools' sh -c \
         'for tool in cc c++ cmake git rosdep vcs colcon; do command -v "$tool" || exit 1; done; rosdep --version && vcs --version && colcon --help'
