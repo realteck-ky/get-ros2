@@ -160,7 +160,7 @@ config_probe() {
     cp "$root/config/$file" "$sandbox/config/config/$file"
 }
 config_probe "single quote in a value" platforms.sh \
-    "/^platform_row ubuntu 26.04/s/resolute/res'olite/" 'forbidden quote character'
+    "/^platform_row[[:space:]][[:space:]]*ubuntu/s/resolute/res'olite/" 'forbidden quote character'
 config_probe 'duplicate release row' platforms.sh \
     '$a platform_row ubuntu 22.04 humble jammy 110b9a462d55252decb8b7c816f61c2ba0d9890ce5fb93ac504e97cae5860d76 supported' \
     'duplicate platform row: ubuntu 22.04'
@@ -171,22 +171,22 @@ config_probe 'short bootstrap checksum' platforms.sh \
     's/e70bc980395f4a3b366b9c5e7f8f9b4d63a4064fb115f6ff3bc52f7faa02ef69/e70bc98/' \
     'bootstrap sha256 is not 64 characters'
 config_probe 'row for an unknown os id' platforms.sh \
-    's/^arch_row ubuntu/arch_row gentoo/' 'arch_row for unknown os id: gentoo'
+    's/^arch_row[[:space:]][[:space:]]*ubuntu/arch_row notanos/' 'arch_row for unknown os id: notanos'
 config_probe 'unknown platform_row flag' platforms.sh \
-    's/ supported rolling$/ supported beta/' 'unknown platform_row flag'
+    's/[[:space:]]*supported[[:space:]]*rolling$/ supported beta/' 'unknown platform_row flag'
 config_probe 'distro without a tools row' distros.sh \
-    '/^distro_tools humble/d' 'humble must match exactly one distro_tools row (found 0)'
+    '/^distro_tools[[:space:]][[:space:]]*humble/d' 'humble must match exactly one distro_tools row (found 0)'
 config_probe 'distro with two tools rows' distros.sh \
     '$a distro_tools humble python3-some-tool' 'humble must match exactly one distro_tools row (found 2)'
 config_probe 'distro without a skip_keys row' distros.sh \
-    '/^skip_keys jazzy/d' 'jazzy must match exactly one skip_keys row (found 0)'
+    '/^skip_keys[[:space:]][[:space:]]*jazzy/d' 'jazzy must match exactly one skip_keys row (found 0)'
 config_probe 'unknown row kind' distros.sh \
-    's/^skip_keys jazzy/skipkeyz jazzy/' 'unknown row kind in distros table'
+    's/^skip_keys[[:space:]][[:space:]]*jazzy/skipkeyz jazzy/' 'unknown row kind in distros table'
 ok 'malformed config rows abort the build with a named reason'
 
 # 12b. Package-manager seam guards: the dispatcher must stay wired.
 copy_repo "$sandbox/pkgmgr"
-sed -i 's/^os_row ubuntu Ubuntu apt$/os_row ubuntu Ubuntu dnf/' \
+sed -i 's/^os_row[[:space:]][[:space:]]*ubuntu[[:space:]][[:space:]]*Ubuntu[[:space:]][[:space:]]*apt$/os_row ubuntu Ubuntu dnf/' \
     "$sandbox/pkgmgr/config/platforms.sh"
 sh "$sandbox/pkgmgr/build.sh" --check >/dev/null 2>"$sandbox/pkgmgr.err" &&
     fail 'an unknown pkg mgr in os_row was accepted'

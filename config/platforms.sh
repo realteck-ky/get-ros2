@@ -26,11 +26,22 @@
 # eol); the detection table, the unsupported-version message, and the
 # Windows/WSL guidance line update automatically.
 
-os_row ubuntu Ubuntu apt
+# --------------------------------------------------------------------------
+# os_row <id>  <display>  <pkg mgr>
+# --------------------------------------------------------------------------
+os_row  ubuntu  Ubuntu  apt
 
-platform_row ubuntu 22.04 humble jammy 110b9a462d55252decb8b7c816f61c2ba0d9890ce5fb93ac504e97cae5860d76 supported
-platform_row ubuntu 24.04 jazzy noble f31d84adf5054c7d60ded0e82c0f776a77ea33af53d08f40b9ad7c94cca55296 supported
-platform_row ubuntu 26.04 lyrical resolute e70bc980395f4a3b366b9c5e7f8f9b4d63a4064fb115f6ff3bc52f7faa02ef69 supported rolling
-platform_row ubuntu 20.04 - - - eol ROS 2 Foxy for Ubuntu 20.04 has reached end of life. Upgrade to a supported Ubuntu LTS release before running this installer.
+# --------------------------------------------------------------------------
+# platform_row <id>  <version>  <distro>  <codename>  <bootstrap sha256>  <status> [rolling]
+# --------------------------------------------------------------------------
+platform_row  ubuntu  22.04  humble   jammy     110b9a462d55252decb8b7c816f61c2ba0d9890ce5fb93ac504e97cae5860d76  supported
+platform_row  ubuntu  24.04  jazzy    noble     f31d84adf5054c7d60ded0e82c0f776a77ea33af53d08f40b9ad7c94cca55296  supported
+platform_row  ubuntu  26.04  lyrical  resolute  e70bc980395f4a3b366b9c5e7f8f9b4d63a4064fb115f6ff3bc52f7faa02ef69  supported  rolling
 
-arch_row ubuntu amd64 arm64
+# Retired releases keep a row so the installer names the successor:
+platform_row  ubuntu  20.04  -  -  -  eol  ROS 2 Foxy for Ubuntu 20.04 has reached end of life. Upgrade to a supported Ubuntu LTS release before running this installer.
+
+# --------------------------------------------------------------------------
+# arch_row <id>  <arch>...
+# --------------------------------------------------------------------------
+arch_row  ubuntu  amd64  arm64

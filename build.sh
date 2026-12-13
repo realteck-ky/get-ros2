@@ -27,58 +27,28 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 SCRIPTS=$ROOT/scripts
 CONFIG=$ROOT/config
 
-# Concatenation order is defined here and nowhere else. A fragment listed in
-# both lists is byte-identical shared code (core/); *-install.sh and
-# *-source.sh fragments are entry-point specific.
-install_fragments='
-core/header-install.sh
-core/output.sh
-bootstrap/usage-install.sh
-bootstrap/parse-args-install.sh
-bootstrap/detect-platform-install.sh
-bootstrap/confirm-install.sh
-core/require-privileges.sh
-core/cleanup.sh
-core/init-log-install.sh
-core/matches.sh
-features/diagnose-install.sh
-core/run.sh
-core/run-root.sh
-pkgmgr/apt/apt.sh
-pkgmgr/pkg-dispatch.sh
-pkgmgr/apt/repository-install.sh
-features/install-ros.sh
-core/entrypoint-install.sh
-'
-
-source_fragments='
-core/header-source.sh
-core/output.sh
-bootstrap/usage-source.sh
-bootstrap/parse-args-source.sh
-bootstrap/detect-platform-source.sh
-bootstrap/confirm-source.sh
-core/require-privileges.sh
-core/cleanup.sh
-core/init-log-source.sh
-core/matches.sh
-features/diagnose-source.sh
-core/run.sh
-core/run-root.sh
-pkgmgr/apt/apt.sh
-pkgmgr/pkg-dispatch.sh
-pkgmgr/apt/repository-source.sh
-bootstrap/select-user-source.sh
-core/run-user-source.sh
-features/prepare-source-environment.sh
-features/next-steps-source.sh
-core/entrypoint-source.sh
-'
-
 fail() {
     printf 'build.sh: %s\n' "$1" >&2
     exit 1
 }
+
+# Fragment order for each entry point lives in config/manifest.sh (one row
+# per component, tagged install and/or source). Filtering that table by
+# target is the only definition of concatenation order; a component tagged
+# for both is byte-identical shared code.
+[ -f "$CONFIG/manifest.sh" ] || fail 'missing config file: config/manifest.sh'
+manifest_rows=$(grep -E '^[[:space:]]*component[[:space:]]' "$CONFIG/manifest.sh")
+[ -n "$manifest_rows" ] || fail 'config/manifest.sh lists no components'
+fragments_for() {
+    printf '%s\n' "$manifest_rows" |
+        awk -v want="$1" '{
+            for (i = 3; i <= NF; i++) if ($i == want) { print $2; next }
+        }'
+}
+install_fragments=$(fragments_for install)
+source_fragments=$(fragments_for source)
+[ -n "$install_fragments" ] || fail 'config/manifest.sh lists no install components'
+[ -n "$source_fragments" ] || fail 'config/manifest.sh lists no source components'
 
 # Package managers the generated pkg_* dispatch may route to. An adapter
 # lives in scripts/pkgmgr/<mgr>/<mgr>.sh, implements every operation in
@@ -90,9 +60,12 @@ PKG_OPS='update install upgrade enable_repository'
 # ---------------------------------------------------------------- config ---
 
 config_rows() {
-    # Data rows of one table file: drop comments and blank lines.
+    # Data rows of one table file: drop comments and blank lines, then
+    # collapse internal whitespace to single spaces so the tables can be
+    # column-aligned for readability without affecting the generated shell.
     [ -f "$CONFIG/$1" ] || fail "missing config file: config/$1"
-    grep -Ev '^[[:space:]]*(#|$)' "$CONFIG/$1"
+    grep -Ev '^[[:space:]]*(#|$)' "$CONFIG/$1" |
+        sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//'
 }
 
 platform_data=$(config_rows platforms.sh)

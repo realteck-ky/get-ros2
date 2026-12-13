@@ -24,16 +24,34 @@ config-table validation, on every push.
 | `scripts/pkgmgr/<mgr>/` | one adapter per package manager (`apt` today) |
 | `scripts/pkgmgr/pkg-dispatch.sh` | generated `pkg_*` dispatcher (the seam) |
 | `scripts/features/` | install / diagnose / source-build features |
+| `config/manifest.sh` | **concatenation order** of both scripts (one `component` row per fragment) |
 | `config/platforms.sh` | OS rows, per-release rows (distro, codename, bootstrap sha256, status), supported architectures |
 | `config/distros.sh` | distro availability, dev-tools packages, rosdep skip-keys |
 | `config/bootstrap.sh` | ros2-<distro>-<apt,rpm> bootstrap package version |
 
-Concatenation order lives only in `build.sh` (`install_fragments` /
-`source_fragments`). A fragment appearing in both lists must be
-entry-point-neutral shared code. Fragment hygiene (checked by the test
-suite): no shebang except the per-entry-point header, no surrounding blank
-lines, trailing newline, and no runtime reference to `scripts/`, `config/`,
-or `build.sh` — the published scripts stay single-file self-contained.
+## The manifest
+
+`config/manifest.sh` is the single source of truth for fragment ordering.
+Each row names one fragment and the entry points that include it:
+
+```sh
+# row:  component <path under scripts/> [install] [source]
+component core/output.sh             install source   # shared code
+component features/install-ros.sh    install          # install.sh only
+```
+
+`install.sh` is the `install` rows in file order; `setup-source.sh` is the
+`source` rows in file order. Rows are grouped by layer with comments and
+column-aligned for readability — `build.sh` collapses runs of whitespace
+before parsing, so alignment never changes the generated output. The build fails when a component file is
+missing, when a `scripts/**/*.sh` file is listed twice or not at all, or
+when an entry point does not start with its header fragment.
+
+A fragment appearing in both columns must be entry-point-neutral shared
+code. Fragment hygiene (checked by the test suite): no shebang except the
+per-entry-point header, no surrounding blank lines, trailing newline, and no
+runtime reference to `scripts/`, `config/`, or `build.sh` — the published
+scripts stay single-file self-contained.
 
 ## The package-manager seam
 
@@ -97,7 +115,7 @@ The layer structure is ready, but only Ubuntu/apt is implemented so far:
 2. `scripts/pkgmgr/<mgr>/<mgr>.sh`: a new adapter defining every operation in
    `PKG_OPS` (`update`, `install`, `upgrade`, `enable_repository`) plus
    `<mgr>_setup_repository` (bootstrap the ROS 2 repo). Model it on
-   `scripts/pkgmgr/apt/`. Register the fragment in both manifests in `build.sh`.
+   `scripts/pkgmgr/apt/` and add its rows to `config/manifest.sh`.
 3. `scripts/bootstrap/detect-platform-*.sh`: add a `/etc/os-release` `$ID`
    branch for the OS. `PKG_MGR` is set automatically from `os_row` via the
    `#@pkg_mgr_case@` marker, so no per-OS dispatch code is written by hand.
