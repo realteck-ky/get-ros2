@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Contract tests for build.sh and the scripts/ fragment layout.
 # Hermetic: never writes into the repository; works on read-only checkouts.
+# Single-quoted "$1" patterns and sed "$a" scripts below are intentional.
+# shellcheck disable=SC2016
 set -euo pipefail
 directory=$(cd -- "$(dirname -- "$0")" && pwd)
 root=$(cd -- "$directory/.." && pwd)

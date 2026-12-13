@@ -15,6 +15,9 @@
 # fragment line that is only "#@directive [args]@" is replaced by generated
 # shell; "#@token@" inside a line is replaced inline. config/ is read here
 # only: the published scripts stay self-contained.
+# $row / $*_fragments splitting is the parser here (set -f below), and the
+# printf templates intentionally quote the generated $VERSION_ID.
+# shellcheck disable=SC2016,SC2086,SC1003
 set -u
 # Word splitting over config rows must never glob.
 set -f
