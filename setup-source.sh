@@ -403,17 +403,17 @@ prepare_source_environment() {
     # Follow each distribution's official Ubuntu source-build prerequisites.
     set -- build-essential cmake git python3-pip python3-pytest-cov ros-dev-tools
     case "$DISTRO" in
-        humble)
-            set -- "$@" python3-flake8-docstrings python3-flake8-blind-except \
-                python3-flake8-builtins python3-flake8-class-newline python3-flake8-comprehensions \
-                python3-flake8-deprecated python3-flake8-import-order python3-flake8-quotes \
-                python3-pytest-repeat python3-pytest-rerunfailures ;;
-        jazzy|lyrical|rolling)
-            set -- "$@" python3-mypy python3-pytest python3-pytest-mock python3-pytest-repeat \
-                python3-pytest-rerunfailures python3-pytest-runner python3-pytest-timeout
-            if [ "$DISTRO" = jazzy ]; then
-                set -- "$@" python3-flake8-blind-except python3-flake8-class-newline python3-flake8-deprecated
-            fi ;;
+        humble) set -- "$@" python3-flake8-docstrings python3-flake8-blind-except \
+            python3-flake8-builtins python3-flake8-class-newline python3-flake8-comprehensions \
+            python3-flake8-deprecated python3-flake8-import-order python3-flake8-quotes \
+            python3-pytest-repeat python3-pytest-rerunfailures ;;
+        jazzy) set -- "$@" python3-mypy python3-pytest python3-pytest-mock \
+            python3-pytest-repeat python3-pytest-rerunfailures python3-pytest-runner \
+            python3-pytest-timeout python3-flake8-blind-except python3-flake8-class-newline \
+            python3-flake8-deprecated ;;
+        lyrical|rolling) set -- "$@" python3-mypy python3-pytest python3-pytest-mock \
+            python3-pytest-repeat python3-pytest-rerunfailures python3-pytest-runner \
+            python3-pytest-timeout ;;
     esac
     apt_install "Install development tools for ROS 2 $DISTRO source builds" "$@"
     # shellcheck disable=SC2016

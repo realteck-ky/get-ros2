@@ -1,24 +1,32 @@
 #!/bin/sh
-# Build the published POSIX sh installers from fragments under scripts/.
+# Build the published POSIX sh installers from fragments under scripts/ and
+# tables under config/.
 #
 # Usage:
-#   sh build.sh            regenerate install.sh and setup-source.sh
-#   sh build.sh --check    fail if the committed scripts differ from the
-#                          generated output (writes nothing into the repo,
-#                          so it is safe on read-only CI mounts)
+#   sh build.sh                     regenerate install.sh and setup-source.sh
+#   sh build.sh --check             fail if the committed scripts differ from
+#                                   the generated output (writes nothing into
+#                                   the repo; safe on read-only CI mounts)
+#   sh build.sh --print-manifest    list "<target>\t<fragment>" in order
 #
 # Determinism: running this twice produces byte-identical output. Fragments
-# carry no shebang and no trailing blank line; exactly one blank line is
-# inserted between consecutive fragments.
+# carry no shebang (except the per-entry-point header) and no surrounding
+# blank lines; exactly one blank line is inserted between fragments. A
+# fragment line that is only "#@directive [args]@" is replaced by generated
+# shell; "#@token@" inside a line is replaced inline. config/ is read here
+# only: the published scripts stay self-contained.
 set -u
+# Word splitting over config rows must never glob.
+set -f
 
+# shellcheck disable=SC1007
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 SCRIPTS=$ROOT/scripts
 CONFIG=$ROOT/config
 
 # Concatenation order is defined here and nowhere else. A fragment listed in
-# both lists must be byte-identical shared code (core/), while *-install.sh
-# and *-source.sh fragments are entry-point specific.
+# both lists is byte-identical shared code (core/); *-install.sh and
+# *-source.sh fragments are entry-point specific.
 install_fragments='
 core/header-install.sh
 core/output.sh
@@ -67,16 +75,302 @@ fail() {
     exit 1
 }
 
-# Validate fragment lists before touching any output.
+# ---------------------------------------------------------------- config ---
+
+config_rows() {
+    # Data rows of one table file: drop comments and blank lines.
+    [ -f "$CONFIG/$1" ] || fail "missing config file: config/$1"
+    grep -Ev '^[[:space:]]*(#|$)' "$CONFIG/$1"
+}
+
+platform_data=$(config_rows platforms.sh)
+distro_data=$(config_rows distros.sh)
+bootstrap_data=$(config_rows bootstrap.sh)
+
+# Quoting or backslashes in table values would break the generated case
+# statements; refuse them instead of escaping.
+while IFS= read -r row; do
+    case $row in
+        *"'"* | *'"'* | *'\'*)
+            fail "forbidden quote character in config row: $row" ;;
+    esac
+done <<CONFIGROWS
+$platform_data
+$distro_data
+$bootstrap_data
+CONFIGROWS
+
+bootstrap_version=$(printf '%s\n' "$bootstrap_data" |
+    while read -r row; do
+        [ -n "$row" ] || continue
+        set -- $row
+        [ "$1" = bootstrap_version ] || continue
+        [ "$#" -eq 2 ] || fail 'bootstrap_version row must be: bootstrap_version <value>'
+        printf '%s' "$2"
+    done)
+[ -n "$bootstrap_version" ] || fail 'config/bootstrap.sh: bootstrap_version missing'
+
+os_exists() {
+    printf '%s\n' "$platform_data" |
+        grep -Eq "^os_row $1( |$)"
+}
+
+os_display_name() {
+    printf '%s\n' "$platform_data" |
+        awk -v id="$1" '$1 == "os_row" && $2 == id { printf "%s", $3 }'
+}
+
+# Join lines as: a / a or b / a, b, or c.
+join_comma_or() {
+    all=$(cat)
+    [ -n "$all" ] || return 0
+    total=$(printf '%s\n' "$all" | grep -c .)
+    i=0
+    printf '%s\n' "$all" | while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        i=$((i + 1))
+        if [ "$i" -eq 1 ]; then printf '%s' "$entry"
+        elif [ "$i" -eq "$total" ]; then
+            if [ "$total" -eq 2 ]; then printf ' or %s' "$entry"
+            else printf ', or %s' "$entry"
+            fi
+        else printf ', %s' "$entry"
+        fi
+    done
+}
+
+# Join lines as: a / a or b / a, b or c (architecture lists).
+join_or() {
+    all=$(cat)
+    [ -n "$all" ] || return 0
+    total=$(printf '%s\n' "$all" | grep -c .)
+    i=0
+    printf '%s\n' "$all" | while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        i=$((i + 1))
+        if [ "$i" -eq 1 ]; then printf '%s' "$entry"
+        elif [ "$i" -eq "$total" ]; then
+            if [ "$total" -eq 2 ]; then printf ' or %s' "$entry"
+            else printf ', %s' "$entry"
+            fi
+        else printf ', %s' "$entry"
+        fi
+    done
+}
+
+# "Ubuntu 22.04, 24.04, or 26.04": display name once, then versions.
+supported_version_list() {
+    list_id=$1
+    display=$(os_display_name "$list_id")
+    printf '%s\n' "$platform_data" |
+        awk -v id="$list_id" -v display="$display" '
+            { kind = $1 }
+            kind != "platform_row" || $2 != id { next }
+            {
+                # status is the 7th field of a platform_row
+                status = $7
+                if (status != "supported") next
+                if (!shown++) printf "%s %s\n", display, $3
+                else printf "%s\n", $3
+            }
+        ' | join_comma_or
+}
+
+rolling_version=$(printf '%s\n' "$platform_data" |
+    awk '
+        { kind = $1 }
+        kind != "platform_row" { next }
+        $7 == "supported" && $8 == "rolling" { printf "%s", $3 }
+    ')
+
+distro_names() {
+    # Names (config order) carrying the given flag: install | source.
+    printf '%s\n' "$distro_data" |
+        awk -v want="$1" '
+            $1 != "distro_row" { next }
+            {
+                flags = $0
+                sub(/^distro_row [^ ]+ */, "", flags)
+                if (flags ~ ("(^| )" want "($| )")) print $2
+            }
+        '
+}
+
+validate_config() {
+    seen_versions=$(mktemp) || fail 'unable to create a temporary file'
+    # shellcheck disable=SC2064
+    trap "rm -f '$seen_versions'" 0 INT TERM
+    while read -r row; do
+        [ -n "$row" ] || continue
+        set -- $row
+        kind=$1; shift
+        case "$kind" in
+            os_row)
+                [ "$#" -eq 2 ] ||
+                    fail "os_row takes exactly <id> <display name>: $row"
+                ;;
+            platform_row)
+                [ "$#" -ge 6 ] || fail "platform_row needs at least 6 fields: $row"
+                p_id=$1; p_version=$2; p_distro=$3; p_codename=$4; p_sha=$5; p_status=$6
+                shift 6
+                os_exists "$p_id" || fail "platform_row for unknown os id: $p_id"
+                if grep -Fxq "$p_id $p_version" "$seen_versions"; then
+                    fail "duplicate platform row: $p_id $p_version"
+                fi
+                printf '%s %s\n' "$p_id" "$p_version" >> "$seen_versions"
+                case "$p_status" in
+                    supported)
+                        case $p_sha in
+                            '' | *[!0-9a-f]*)
+                                fail "bootstrap sha256 is not lowercase hex: $p_id $p_version" ;;
+                        esac
+                        [ "${#p_sha}" -eq 64 ] ||
+                            fail "bootstrap sha256 is not 64 characters: $p_id $p_version"
+                        [ -n "$p_distro" ] && [ -n "$p_codename" ] ||
+                            fail "supported row needs distro and codename: $p_id $p_version"
+                        case "$#" in
+                            0) ;;
+                            1) [ "$1" = rolling ] ||
+                                    fail "unknown platform_row flag: $p_id $p_version $1" ;;
+                            *) fail "too many platform_row flags: $p_id $p_version" ;;
+                        esac
+                        ;;
+                    eol)
+                        [ "$#" -ge 1 ] ||
+                            fail "eol row needs an end-of-life message: $p_id $p_version"
+                        ;;
+                    *) fail "unknown platform_row status: $p_status ($p_id $p_version)" ;;
+                esac
+                ;;
+            arch_row)
+                [ "$#" -ge 3 ] || fail "arch_row needs <id> <arch>...: $row"
+                os_exists "$1" || fail "arch_row for unknown os id: $1"
+                ;;
+            *) fail "unknown row kind in platforms table: $kind" ;;
+        esac
+    done <<PLATFORMROWS
+$platform_data
+PLATFORMROWS
+    distro_seen=$(mktemp)
+    while read -r row; do
+        [ -n "$row" ] || continue
+        set -- $row
+        kind=$1; shift
+        case "$kind" in
+            distro_row)
+                [ "$#" -ge 2 ] || fail "distro_row needs <name> [install] [source]: $row"
+                name=$1; shift
+                case $name in
+                    *[!A-Za-z0-9._-]*)
+                        fail "distro name has forbidden characters: $name" ;;
+                esac
+                case " $* " in
+                    *' install '* | *' source '*) ;;
+                    *) fail "distro_row needs install and/or source: $row" ;;
+                esac
+                for flag in "$@"; do
+                    case "$flag" in
+                        install | source) ;;
+                        *) fail "unknown distro_row flag: $flag ($row)" ;;
+                    esac
+                done
+                if grep -Fxq "$name" "$distro_seen"; then
+                    fail "duplicate distro_row: $name"
+                fi
+                printf '%s\n' "$name" >> "$distro_seen"
+                ;;
+            distro_tools)
+                [ "$#" -ge 2 ] || fail "distro_tools needs <pattern> <package>...: $row"
+                case $1 in
+                    *[!A-Za-z0-9._-|]*)
+                        fail "distro_tools pattern has forbidden characters: $1" ;;
+                esac
+                shift
+                for package in "$@"; do
+                    case $package in
+                        *[!A-Za-z0-9._+-]*)
+                            fail "package name has forbidden characters: $package" ;;
+                    esac
+                done
+                ;;
+            skip_keys)
+                [ "$#" -ge 2 ] || fail "skip_keys needs <pattern> <key>...: $row"
+                case $1 in
+                    *[!A-Za-z0-9._-|]*)
+                        fail "skip_keys pattern has forbidden characters: $1" ;;
+                esac
+                shift
+                for key in "$@"; do
+                    case $key in
+                        *[!A-Za-z0-9._+-]*)
+                            fail "rosdep key has forbidden characters: $key" ;;
+                    esac
+                done
+                ;;
+            *) fail "unknown row kind in distros table: $kind" ;;
+        esac
+    done <<DISTROROWS
+$distro_data
+DISTROROWS
+    rm -f "$seen_versions" "$distro_seen"
+}
+
+validate_cross_references() {
+    tmpdist=$(mktemp) || fail 'unable to create a temporary file'
+    # Install distros need a supported platform row.
+    distro_names install > "$tmpdist"
+    while read -r distro; do
+        [ -n "$distro" ] || continue
+        printf '%s\n' "$platform_data" |
+            awk -v d="$distro" '
+                $1 == "platform_row" && $7 == "supported" && $4 == d { found = 1 }
+                END { exit found ? 0 : 1 }
+            ' ||
+            fail "install distro $distro has no supported platform row"
+    done < "$tmpdist"
+    # Source distros need exactly one distro_tools row and one skip_keys row
+    # (case-pattern alternation: lyrical|rolling).
+    distro_names source > "$tmpdist"
+    while read -r distro; do
+        [ -n "$distro" ] || continue
+        tools=$(printf '%s\n' "$distro_data" |
+            awk -v d="$distro" '
+                $1 == "distro_tools" {
+                    n = split($2, parts, "|")
+                    for (i = 1; i <= n; i++) if (parts[i] == d) count++
+                }
+                END { print count + 0 }
+            ')
+        [ "$tools" -eq 1 ] ||
+            fail "source distro $distro must match exactly one distro_tools row (found $tools)"
+        skip=$(printf '%s\n' "$distro_data" |
+            awk -v d="$distro" '
+                $1 == "skip_keys" {
+                    n = split($2, parts, "|")
+                    for (i = 1; i <= n; i++) if (parts[i] == d) count++
+                }
+                END { print count + 0 }
+            ')
+        [ "$skip" -eq 1 ] ||
+            fail "source distro $distro must match exactly one skip_keys row (found $skip)"
+    done < "$tmpdist"
+    if distro_names source | grep -qx rolling && [ -z "$rolling_version" ]; then
+        fail 'distro rolling is offered but no platform row carries the rolling flag'
+    fi
+    rm -f "$tmpdist"
+}
+
+validate_config
+validate_cross_references
+
+# ------------------------------------------------------------ rendering ---
+
 check_manifests() {
-    # Normalise the newline-separated lists into space-separated words so the
-    # membership tests below match reliably.
     ALL_FRAGMENTS=$(printf '%s\n' $install_fragments $source_fragments | tr '\n' ' ')
     for fragment in $ALL_FRAGMENTS; do
         [ -f "$SCRIPTS/$fragment" ] ||
             fail "fragment listed but missing: scripts/$fragment"
     done
-    # Orphan check: every fragment file must be listed at least once.
     for fragment in $(cd "$SCRIPTS" && find . -type f -name '*.sh' | sed 's|^\./||' | sort); do
         case " $ALL_FRAGMENTS " in
             *" $fragment "*) ;;
@@ -85,7 +379,156 @@ check_manifests() {
     done
 }
 
-# Render one output script onto stdout.
+render_platform_case() {
+    case_id=$1
+    version_list=$(supported_version_list "$case_id")
+    display=$(os_display_name "$case_id")
+    printf '    case "$VERSION_ID" in\n'
+    printf '%s\n' "$platform_data" |
+        awk -v id="$case_id" '
+            $1 == "platform_row" && $2 == id {
+                if ($7 == "supported") {
+                    printf "        %s)\n", $3
+                    printf "            EXPECTED_DISTRO=%s; CODENAME=%s\n", $4, $5
+                    printf "            BOOTSTRAP_SHA256=%s ;;\n", $6
+                } else if ($7 == "eol") {
+                    msg = $0
+                    sub(/^platform_row [^ ]+ [^ ]+ [^ ]+ [^ ]+ [^ ]+ eol /, "", msg)
+                    printf "        %s) die E_OS '"'"'%s'"'"' 3 ;;\n", $3, msg
+                }
+            }
+        '
+    printf '        *) die E_OS "%s $VERSION_ID is not supported. Use %s." 3 ;;\n' \
+        "$display" "$version_list"
+    printf '    esac\n'
+}
+
+arch_entries() {
+    printf '%s\n' "$platform_data" |
+        awk -v id="$1" '
+            $1 == "arch_row" && $2 == id {
+                for (i = 3; i <= NF; i++) print $i
+            }
+        '
+}
+
+render_arch_case() {
+    arch_id=$1
+    display=$(os_display_name "$arch_id")
+    pattern=$(arch_entries "$arch_id" | paste -sd '|' -)
+    readable=$(arch_entries "$arch_id" | join_or)
+    printf '    case "$ARCH" in\n        %s) ;;\n' "$pattern"
+    printf '        *) die E_ARCH "Unsupported CPU architecture: $ARCH. A 64-bit %s installation (%s) is required." 3 ;;\n' \
+        "$display" "$readable"
+    printf '    esac\n'
+}
+
+render_os_dispatch() {
+    printf '%s\n' "$platform_data" |
+        awk '$1 == "os_row" { printf "        %s) detect_%s ;;\n", $2, $2 }'
+}
+
+render_distro_whitelist() {
+    mode=$1
+    names=$(distro_names "$mode")
+    pattern=$(printf '%s\n' "$names" | paste -sd '|' -)
+    message=$(printf '%s\n' "$names" | join_comma_or)
+    [ "$mode" != install ] || pattern="''|$pattern"
+    printf '    case "$DISTRO" in\n        %s) ;;\n' "$pattern"
+    printf '        *) die E_ARGUMENT "The ROS 2 distribution must be %s. Use --distro or GET_ROS2_DISTRO." 2 ;;\n' "$message"
+    printf '    esac\n'
+}
+
+render_distro_tools() {
+    printf '    case "$DISTRO" in\n'
+    printf '%s\n' "$distro_data" |
+        awk '$1 == "distro_tools" {
+            line = "        " $2 ") set -- \"$@\" "
+            for (i = 3; i <= NF; i++) {
+                if (length(line) + length($i) + 1 > 96) {
+                    printf "%s\\\n", line
+                    line = "            " $i " "
+                } else {
+                    line = line $i " "
+                }
+            }
+            sub(/ $/, "", line)
+            printf "%s ;;\n", line
+        }'
+    printf '    esac\n'
+}
+
+render_skip_keys() {
+    printf '    case "$DISTRO" in\n'
+    printf '%s\n' "$distro_data" |
+        awk '$1 == "skip_keys" {
+            keys = ""
+            for (i = 3; i <= NF; i++) keys = keys (i > 3 ? " " : "") $i
+            printf "        %s) SKIP_KEYS='"'"'%s'"'"' ;;\n", $2, keys
+        }'
+    printf '    esac\n'
+}
+
+inline_replace() {
+    prefix=${1%%"$2"*}
+    suffix=${1#*"$2"}
+    printf '%s' "$prefix$3$suffix"
+}
+
+render_line() {
+    line=$1
+    trimmed=${line#"${line%%[![:space:]]*}"}
+    case $trimmed in
+        '#@'*'@')
+            body=${trimmed#'#@'}
+            body=${body%'@'}
+            directive=${body%% *}
+            argument=''
+            case $body in
+                *' '*) argument=${body#* } ;;
+            esac
+            case "$directive" in
+                platform_case) render_platform_case "$argument" ;;
+                arch_case) render_arch_case "$argument" ;;
+                os_dispatch) render_os_dispatch ;;
+                distro_whitelist) render_distro_whitelist "$argument" ;;
+                distro_tools) render_distro_tools ;;
+                skip_keys) render_skip_keys ;;
+                *) fail "unknown directive in $2: $trimmed" ;;
+            esac
+            return 0
+            ;;
+    esac
+    while :; do
+        case $line in
+            *'#@wsl_versions@'*)
+                line=$(inline_replace "$line" '#@wsl_versions@' \
+                    "$(supported_version_list ubuntu)")
+                continue ;;
+            *'#@rolling_version@'*)
+                line=$(inline_replace "$line" '#@rolling_version@' "$rolling_version")
+                continue ;;
+            *'#@bootstrap_version@'*)
+                line=$(inline_replace "$line" '#@bootstrap_version@' "$bootstrap_version")
+                continue ;;
+            *'#@'*)
+                fail "unknown inline token in $2: $line" ;;
+        esac
+        printf '%s\n' "$line"
+        return 0
+    done
+}
+
+render_fragment() {
+    [ -f "$SCRIPTS/$1" ] || fail "fragment missing: scripts/$1"
+    while IFS= read -r line || [ -n "$line" ]; do
+        case $line in
+            *'#@'*) render_line "$line" "$1" ;;
+            *) printf '%s\n' "$line" ;;
+        esac
+    done < "$SCRIPTS/$1"
+}
+
 render() {
     RENDER_LIST=$1
     RENDER_FIRST=1
@@ -101,13 +544,6 @@ render() {
     done
 }
 
-# Fragments are copied verbatim in this phase. config/-driven rendering hooks
-# in here later without changing the concatenation contract.
-render_fragment() {
-    [ -f "$SCRIPTS/$1" ] || fail "fragment missing: scripts/$1"
-    cat -- "$SCRIPTS/$1"
-}
-
 generate_to() {
     TARGET_DIR=$1
     check_manifests
@@ -115,6 +551,9 @@ generate_to() {
         fail 'unable to render install.sh'
     render "$source_fragments" > "$TARGET_DIR/setup-source.sh" ||
         fail 'unable to render setup-source.sh'
+    if grep -q '#@' "$TARGET_DIR/install.sh" "$TARGET_DIR/setup-source.sh"; then
+        fail 'unexpanded marker left in the generated output'
+    fi
     chmod 755 "$TARGET_DIR/install.sh" "$TARGET_DIR/setup-source.sh"
     # Every output must parse as POSIX sh before it is ever published.
     sh -n "$TARGET_DIR/install.sh" || fail 'generated install.sh does not parse'
@@ -131,7 +570,6 @@ case "${1:-}" in
         printf 'build.sh: generated install.sh and setup-source.sh\n'
         ;;
     --print-manifest)
-        # Emit "<target>\t<fragment>" lines in concatenation order.
         for fragment in $install_fragments; do
             printf 'install.sh\t%s\n' "$fragment"
         done

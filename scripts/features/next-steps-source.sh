@@ -1,9 +1,5 @@
 next_steps() {
-    case "$DISTRO" in
-        humble) SKIP_KEYS='fastcdr rti-connext-dds-6.0.1 urdfdom_headers' ;;
-        jazzy) SKIP_KEYS='fastcdr rti-connext-dds-6.0.1 urdfdom_headers' ;;
-        lyrical|rolling) SKIP_KEYS='fastcdr rti-connext-dds-7.7.0 urdfdom_headers' ;;
-    esac
+    #@skip_keys@
     say 'Next steps (not executed): use a fresh shell without any ROS installation sourced.'
     say 'Run as your normal user in a NEW workspace. Keep Ubuntu packages up to date.'
     cat <<STEPS

@@ -20,8 +20,5 @@ parse_args() {
         desktop|ros-base) ;;
         *) die E_ARGUMENT "The variant must be desktop or ros-base. Use --variant or GET_ROS2_VARIANT." 2 ;;
     esac
-    case "$DISTRO" in
-        ''|humble|jazzy|lyrical) ;;
-        *) die E_ARGUMENT "The ROS 2 distribution must be humble, jazzy, or lyrical. Use --distro or GET_ROS2_DISTRO." 2 ;;
-    esac
+    #@distro_whitelist install@
 }

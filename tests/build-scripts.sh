@@ -20,6 +20,7 @@ copy_repo() {
     local target=$1
     mkdir -p "$target"
     cp -R "$root/build.sh" "$root/scripts" "$target/"
+    cp "$root/install.sh" "$root/setup-source.sh" "$target/"
     [ ! -d "$root/config" ] || cp -R "$root/config" "$target/"
 }
 
@@ -90,11 +91,11 @@ for fragment in $(cd "$root/scripts" && find . -type f -name '*.sh' | sed 's|^\.
         *$'\n'"$fragment"$'\n'*)
             [ "$(head -n 1 "$root/scripts/$fragment")" = '#!/bin/sh' ] ||
                 fail "header fragment lacks the shebang on line 1: $fragment"
-            tail -n +2 "$root/scripts/$fragment" | grep -q '^#!' &&
+            grep -q '^#!' < <(tail -n +2 "$root/scripts/$fragment") &&
                 fail "header fragment repeats a shebang: $fragment"
             ;;
         *)
-            head -n 1 "$root/scripts/$fragment" | grep -q '^#!' &&
+            grep -q '^#!' < <(head -n 1 "$root/scripts/$fragment") &&
                 fail "fragment starts with a shebang: $fragment"
             ;;
     esac
@@ -141,5 +142,62 @@ for script in install.sh setup-source.sh; do
         fail "$script contains eval \"\$(...)\""
 done
 ok 'published scripts are self-contained (no repo paths, no eval substitution)'
+
+# 12. Config table guards: malformed rows must abort the build by name.
+copy_repo "$sandbox/config"
+config_probe() {
+    local label=$1 file=$2 expression=$3 expected=$4
+    sed -i "$expression" "$sandbox/config/config/$file"
+    if sh "$sandbox/config/build.sh" --check >/dev/null 2>"$sandbox/config.err"; then
+        fail "config guard missed: $label"
+    fi
+    grep -q -- "$expected" "$sandbox/config.err" || {
+        cat "$sandbox/config.err" >&2
+        fail "config guard for $label named the wrong problem"
+    }
+    cp "$root/config/$file" "$sandbox/config/config/$file"
+}
+config_probe "single quote in a value" platforms.sh \
+    "/^platform_row ubuntu 26.04/s/resolute/res'olite/" 'forbidden quote character'
+config_probe 'duplicate release row' platforms.sh \
+    '$a platform_row ubuntu 22.04 humble jammy 110b9a462d55252decb8b7c816f61c2ba0d9890ce5fb93ac504e97cae5860d76 supported' \
+    'duplicate platform row: ubuntu 22.04'
+config_probe 'non-hex bootstrap checksum' platforms.sh \
+    's/f31d84adf5054c7d60ded0e82c0f776a77ea33af53d08f40b9ad7c94cca55296/x31d84adf5054c7d60ded0e82c0f776a77ea33af53d08f40b9ad7c94cca55296/' \
+    'bootstrap sha256 is not lowercase hex'
+config_probe 'short bootstrap checksum' platforms.sh \
+    's/e70bc980395f4a3b366b9c5e7f8f9b4d63a4064fb115f6ff3bc52f7faa02ef69/e70bc98/' \
+    'bootstrap sha256 is not 64 characters'
+config_probe 'row for an unknown os id' platforms.sh \
+    's/^arch_row ubuntu/arch_row gentoo/' 'arch_row for unknown os id: gentoo'
+config_probe 'unknown platform_row flag' platforms.sh \
+    's/ supported rolling$/ supported beta/' 'unknown platform_row flag'
+config_probe 'distro without a tools row' distros.sh \
+    '/^distro_tools humble/d' 'humble must match exactly one distro_tools row (found 0)'
+config_probe 'distro with two tools rows' distros.sh \
+    '$a distro_tools humble python3-some-tool' 'humble must match exactly one distro_tools row (found 2)'
+config_probe 'distro without a skip_keys row' distros.sh \
+    '/^skip_keys jazzy/d' 'jazzy must match exactly one skip_keys row (found 0)'
+config_probe 'unknown row kind' distros.sh \
+    's/^skip_keys jazzy/skipkeyz jazzy/' 'unknown row kind in distros table'
+ok 'malformed config rows abort the build with a named reason'
+
+# 13. Table-driven extension: a new supported row must appear in both
+# generated detection tables and in the derived messages.
+copy_repo "$sandbox/extend"
+printf 'platform_row ubuntu 99.04 zany zoneland 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef supported\n' \
+    >> "$sandbox/extend/config/platforms.sh"
+sh "$sandbox/extend/build.sh" > /dev/null
+grep -q '        99.04)' "$sandbox/extend/install.sh" ||
+    fail 'a new platform row is absent from install.sh'
+grep -q '        99.04)' "$sandbox/extend/setup-source.sh" ||
+    fail 'a new platform row is absent from setup-source.sh'
+grep -q 'Use Ubuntu 22.04, 24.04, 26.04, or 99.04.' "$sandbox/extend/install.sh" ||
+    fail 'the unsupported-version message did not pick up the new row'
+grep -q 'install Ubuntu 22.04, 24.04, 26.04, or 99.04 on WSL 2' "$sandbox/extend/setup-source.sh" ||
+    fail 'the WSL guidance line did not pick up the new row'
+sh -n "$sandbox/extend/install.sh" || fail 'generated install.sh with an extra row does not parse'
+sh -n "$sandbox/extend/setup-source.sh" || fail 'generated setup-source.sh with an extra row does not parse'
+ok 'a new config row propagates into both generated installers'
 
 printf 'Passed %s build script checks\n' "$count"
