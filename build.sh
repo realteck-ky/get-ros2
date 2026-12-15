@@ -1,6 +1,6 @@
 #!/bin/sh
 # Build the published POSIX sh installers from fragments under scripts/ and
-# tables under config/.
+# YAML tables under config/ (read with mikefarah yq v4).
 #
 # Usage:
 #   sh build.sh                     regenerate install.sh and setup-source.sh
@@ -32,13 +32,28 @@ fail() {
     exit 1
 }
 
-# Fragment order for each entry point lives in config/manifest.sh (one row
-# per component, tagged install and/or source). Filtering that table by
-# target is the only definition of concatenation order; a component tagged
-# for both is byte-identical shared code.
-[ -f "$CONFIG/manifest.sh" ] || fail 'missing config file: config/manifest.sh'
-manifest_rows=$(grep -E '^[[:space:]]*component[[:space:]]' "$CONFIG/manifest.sh")
-[ -n "$manifest_rows" ] || fail 'config/manifest.sh lists no components'
+# The config tables are YAML; yq is the only build dependency (GitHub's
+# hosted Ubuntu runners ship mikefarah yq 4.x pre-installed; locally see
+# scripts/README.md). A python-yq or a v3 binary would silently change the
+# query language, so pin the flavour and the major version.
+command -v yq >/dev/null 2>&1 ||
+    fail 'yq (https://github.com/mikefarah/yq) is required to build; see scripts/README.md'
+yq_version=$(yq --version 2>/dev/null) ||
+    fail 'yq is not runnable; install mikefarah/yq v4'
+case $yq_version in
+    *'mikefarah/yq'*' v4.'*) ;;
+    *) fail "yq v4 (mikefarah) is required, found: $yq_version" ;;
+esac
+
+# Fragment order for each entry point lives in config/manifest.yaml (one
+# component per fragment, tagged install and/or source). Filtering that list
+# by target is the only definition of concatenation order; a component
+# tagged for both is byte-identical shared code.
+[ -f "$CONFIG/manifest.yaml" ] || fail 'missing config file: config/manifest.yaml'
+manifest_rows=$(yq -r '.components[] | "component " + .path + " " + (.targets | join(" "))' \
+    "$CONFIG/manifest.yaml" 2>/dev/null) ||
+    fail 'config/manifest.yaml: expected components[] with path and targets'
+[ -n "$manifest_rows" ] || fail 'config/manifest.yaml lists no components'
 fragments_for() {
     printf '%s\n' "$manifest_rows" |
         awk -v want="$1" '{
@@ -47,8 +62,8 @@ fragments_for() {
 }
 install_fragments=$(fragments_for install)
 source_fragments=$(fragments_for source)
-[ -n "$install_fragments" ] || fail 'config/manifest.sh lists no install components'
-[ -n "$source_fragments" ] || fail 'config/manifest.sh lists no source components'
+[ -n "$install_fragments" ] || fail 'config/manifest.yaml lists no install components'
+[ -n "$source_fragments" ] || fail 'config/manifest.yaml lists no source components'
 
 # Package managers the generated pkg_* dispatch may route to. An adapter
 # lives in scripts/pkgmgr/<mgr>/<mgr>.sh, implements every operation in
@@ -59,18 +74,65 @@ PKG_OPS='update install upgrade enable_repository'
 
 # ---------------------------------------------------------------- config ---
 
-config_rows() {
-    # Data rows of one table file: drop comments and blank lines, then
-    # collapse internal whitespace to single spaces so the tables can be
-    # column-aligned for readability without affecting the generated shell.
-    [ -f "$CONFIG/$1" ] || fail "missing config file: config/$1"
-    grep -Ev '^[[:space:]]*(#|$)' "$CONFIG/$1" |
-        sed -E 's/[[:space:]]+/ /g; s/^ //; s/ $//'
-}
+# Every YAML table is projected into the row strings the renderers consume.
+# Quoting problems surface here as yq errors on a missing/!str field; the
+# strict helpers below turn those into named build failures.
 
-platform_data=$(config_rows platforms.sh)
-distro_data=$(config_rows distros.sh)
-bootstrap_data=$(config_rows bootstrap.sh)
+platform_data=$(yq -r '
+    .oses[] as $os |
+    if ($os.releases | type) != "!!seq" then
+        "NO_RELEASES " + $os.id
+    else
+        ($os.releases[] |
+            if .status == "supported" then
+                "platform_row " + $os.id + " " + .version + " " + .distro + " " +
+                .codename + " " + .bootstrap_sha256 + " supported" +
+                (if .rolling then " rolling" else "" end)
+            elif .status == "eol" then
+                "platform_row " + $os.id + " " + .version + " - - - eol " + .message
+            else "BAD_STATUS " + $os.id + " " + .version + " " + (.status | tostring)
+            end)
+    end,
+    .oses[] | "os_row " + .id + " " + .display + " " + .pkg_mgr,
+    .oses[] | "arch_row " + .id + " " + (.architectures | join(" "))
+' "$CONFIG/platforms.yaml" 2>/dev/null) ||
+    fail 'config/platforms.yaml: cannot read oses[] (need id, display, pkg_mgr, architectures, releases)'
+[ -n "$platform_data" ] ||
+    fail 'config/platforms.yaml: missing or empty oses[] list'
+distro_rows=$(yq -r '.distributions[] | "distro_row " + .name + " " + (.targets | join(" "))' \
+    "$CONFIG/distros.yaml" 2>/dev/null) || distro_rows=''
+tools_rows=$(yq -r '.source_tools | to_entries[] | "distro_tools " + .key + " " + (.value | join(" "))' \
+    "$CONFIG/distros.yaml" 2>/dev/null) || tools_rows=''
+skip_rows=$(yq -r '.rosdep_skip_keys | to_entries[] | "skip_keys " + .key + " " + (.value | join(" "))' \
+    "$CONFIG/distros.yaml" 2>/dev/null) || skip_rows=''
+[ -n "$distro_rows" ] || fail 'config/distros.yaml: missing or empty distributions[] list'
+[ -n "$tools_rows" ] || fail 'config/distros.yaml: missing or empty source_tools map'
+[ -n "$skip_rows" ] || fail 'config/distros.yaml: missing or empty rosdep_skip_keys map'
+distro_data="$distro_rows
+$tools_rows
+$skip_rows"
+bootstrap_version=$(yq -r '.version' "$CONFIG/bootstrap.yaml" 2>/dev/null) ||
+    fail 'config/bootstrap.yaml: cannot read version'
+
+# YAML type discipline: a release version or the bootstrap version written
+# without quotes is parsed as a number (22.04 -> 22.04, 1.30 -> 1.3), which
+# would silently corrupt the detection table. yq reports the node kind, so
+# reject anything that is not a string.
+bad_type=$(yq -r '[.oses[] | select(.releases) | .releases[] |
+    select((.version | tag) != "!!str") | .version | tostring] | join(",")' \
+    "$CONFIG/platforms.yaml" 2>/dev/null)
+case $bad_type in
+    *[0-9]*)
+        fail "config/platforms.yaml: release version must be quoted (a number loses digits): $bad_type" ;;
+esac
+if [ "$(yq -r '.version | tag' "$CONFIG/bootstrap.yaml" 2>/dev/null)" != '!!str' ]; then
+    fail 'config/bootstrap.yaml: version must be a quoted string'
+fi
+[ -n "$bootstrap_version" ] || fail 'config/bootstrap.yaml: bootstrap version missing'
+printf '%s\n' "$platform_data" | grep -q '^BAD_STATUS ' &&
+    fail "config/platforms.yaml: release status must be supported or eol"
+printf '%s\n' "$platform_data" | grep -q '^NO_RELEASES ' &&
+    fail "config/platforms.yaml: every os needs a releases list"
 
 # Quoting or backslashes in table values would break the generated case
 # statements; refuse them instead of escaping.
@@ -82,18 +144,12 @@ while IFS= read -r row; do
 done <<CONFIGROWS
 $platform_data
 $distro_data
-$bootstrap_data
 CONFIGROWS
 
-bootstrap_version=$(printf '%s\n' "$bootstrap_data" |
-    while read -r row; do
-        [ -n "$row" ] || continue
-        set -- $row
-        [ "$1" = bootstrap_version ] || continue
-        [ "$#" -eq 2 ] || fail 'bootstrap_version row must be: bootstrap_version <value>'
-        printf '%s' "$2"
-    done)
-[ -n "$bootstrap_version" ] || fail 'config/bootstrap.sh: bootstrap_version missing'
+case $bootstrap_version in
+    *"'"* | *'"'* | *'\'*)
+        fail "forbidden quote character in bootstrap version: $bootstrap_version" ;;
+esac
 
 os_exists() {
     printf '%s\n' "$platform_data" |

@@ -1,8 +1,8 @@
 # `scripts/` and `config/` — how the published installers are built
 
 `install.sh` and `setup-source.sh` are **generated files**. Never edit them
-directly; change a fragment under `scripts/` or a row under `config/`, then
-regenerate:
+directly; change a fragment under `scripts/` or a value in a `config/*.yaml`
+table, then regenerate:
 
 ```sh
 sh build.sh            # rewrite install.sh and setup-source.sh
@@ -10,10 +10,25 @@ sh build.sh --check    # fail (write nothing) if the committed scripts drifted
 sh build.sh --print-manifest   # list "<target>\t<fragment>" in concatenation order
 ```
 
-`build.sh` is POSIX sh, dependency-free, and deterministic: two runs produce
-byte-identical output, and `--check` never writes into the repository (CI
-mounts it read-only). `tests/build-scripts.sh` enforces all of this, plus
-config-table validation, on every push.
+`build.sh` is POSIX sh and deterministic: two runs produce byte-identical
+output, and `--check` never writes into the repository (CI mounts it
+read-only). Its one dependency is [mikefarah yq](https://github.com/mikefarah/yq)
+v4, used only to read the YAML config tables (the published scripts stay
+dependency-free). GitHub's hosted Ubuntu runners ship `yq` pre-installed; to
+install it locally, download the binary and verify its published SHA-256
+(same pin-the-checksum convention as the bootstrap packages):
+
+```sh
+VERSION=v4.54.3
+curl -fsSL -o yq \
+    "https://github.com/mikefarah/yq/releases/download/$VERSION/yq_linux_amd64"
+echo '129534601871538efe0ba4c5e62a34fb1d5f469bcb975c4fddeb467d82974973  yq' |
+    sha256sum -c && chmod +x yq && sudo mv yq /usr/local/bin/
+```
+
+`build.sh` refuses to run under a different `yq` (python-yq, v3) so the query
+language cannot silently change. `tests/build-scripts.sh` enforces the build
+contracts, plus config-table validation, on every push.
 
 ## Layout
 
@@ -24,28 +39,29 @@ config-table validation, on every push.
 | `scripts/pkgmgr/<mgr>/` | one adapter per package manager (`apt` today) |
 | `scripts/pkgmgr/pkg-dispatch.sh` | generated `pkg_*` dispatcher (the seam) |
 | `scripts/features/` | install / diagnose / source-build features |
-| `config/manifest.sh` | **concatenation order** of both scripts (one `component` row per fragment) |
-| `config/platforms.sh` | OS rows, per-release rows (distro, codename, bootstrap sha256, status), supported architectures |
-| `config/distros.sh` | distro availability, dev-tools packages, rosdep skip-keys |
-| `config/bootstrap.sh` | ros2-<distro>-<apt,rpm> bootstrap package version |
+| `config/manifest.yaml` | **concatenation order** of both scripts (one component per fragment) |
+| `config/platforms.yaml` | OSes, their per-release data (distro, codename, bootstrap sha256, status), and supported architectures |
+| `config/distros.yaml` | distro availability, per-distro dev-tools packages, rosdep skip-keys |
+| `config/bootstrap.yaml` | ros2-<distro>-<apt,rpm> bootstrap package version |
 
 ## The manifest
 
-`config/manifest.sh` is the single source of truth for fragment ordering.
-Each row names one fragment and the entry points that include it:
+`config/manifest.yaml` is the single source of truth for fragment ordering.
+Each component names one fragment and the entry points that include it:
 
-```sh
-# row:  component <path under scripts/> [install] [source]
-component core/output.sh             install source   # shared code
-component features/install-ros.sh    install          # install.sh only
+```yaml
+components:
+  - path: core/output.sh              # shared by both scripts
+    targets: [install, source]
+  - path: features/install-ros.sh     # install.sh only
+    targets: [install]
 ```
 
-`install.sh` is the `install` rows in file order; `setup-source.sh` is the
-`source` rows in file order. Rows are grouped by layer with comments and
-column-aligned for readability — `build.sh` collapses runs of whitespace
-before parsing, so alignment never changes the generated output. The build fails when a component file is
-missing, when a `scripts/**/*.sh` file is listed twice or not at all, or
-when an entry point does not start with its header fragment.
+`install.sh` is the `install` components in file order; `setup-source.sh` is
+the `source` components in file order. Entries are grouped by layer with
+comments. The build fails when a component file is missing, when a
+`scripts/**/*.sh` file is listed twice or not at all, or when an entry point
+does not start with its header fragment.
 
 A fragment appearing in both columns must be entry-point-neutral shared
 code. Fragment hygiene (checked by the test suite): no shebang except the
@@ -57,8 +73,9 @@ scripts stay single-file self-contained.
 
 The feature layer (`install-ros.sh`, `prepare-source-environment.sh`) never
 calls `apt-get` or an `apt_*` function directly. It calls the neutral
-operations below, and `detect_platform` sets `PKG_MGR` from the `os_row`
-table so the generated dispatcher routes each call to the selected adapter:
+operations below, and `detect_platform` sets `PKG_MGR` from the OS entry's
+`pkg_mgr` field so the generated dispatcher routes each call to the selected
+adapter:
 
 | Feature-layer call | Adapter function (apt) |
 | --- | --- |
@@ -70,7 +87,7 @@ table so the generated dispatcher routes each call to the selected adapter:
 
 Adapters implement the same signature: `$1` is the human-readable step name
 passed to `run_root`, the rest are arguments. `build.sh` refuses to generate
-when a `PKG_MGR` named by `os_row` has no adapter defining every operation,
+when a `pkg_mgr` named by an OS entry has no adapter defining every operation,
 so a new package manager cannot half-work.
 
 ## Markers
@@ -81,25 +98,27 @@ surviving into the output fails the build.
 
 | Marker | Expands to | Driven by |
 | --- | --- | --- |
-| `#@platform_case <os>@` | `case "$VERSION_ID"` with supported versions and EOL messages | `platform_row` |
-| `#@arch_case <os>@` | supported architectures + `E_ARCH` message | `arch_row` |
-| `#@wsl_versions@` | "Ubuntu 22.04, 24.04, or 26.04" | supported rows |
-| `#@distro_whitelist install@` / `... source@` | `--distro` acceptance case | `distro_row` |
-| `#@distro_tools@` | per-distro dev-tools package case | `distro_tools` |
-| `#@skip_keys@` | `rosdep install --skip-keys` arguments | `skip_keys` |
-| `#@bootstrap_version@` | bootstrap package version | `bootstrap_version` |
-| `#@pkg_mgr_case@` | `case "$ID"` setting `PKG_MGR` per OS | `os_row` |
-| `#@pkg_dispatch@` | one `pkg_<op>` dispatcher per operation | `os_row`, `PKG_OPS` |
-| `#@pkg_repository_dispatch@` | `setup_repository` dispatcher | `os_row` |
+| `#@platform_case <os>@` | `case "$VERSION_ID"` with supported versions and EOL messages | `platforms.yaml` releases |
+| `#@arch_case <os>@` | supported architectures + `E_ARCH` message | `architectures` |
+| `#@wsl_versions@` | "Ubuntu 22.04, 24.04, or 26.04" | supported releases |
+| `#@distro_whitelist install@` / `... source@` | `--distro` acceptance case | `distributions[].targets` |
+| `#@distro_tools@` | per-distro dev-tools package case | `source_tools` |
+| `#@skip_keys@` | `rosdep install --skip-keys` arguments | `rosdep_skip_keys` |
+| `#@bootstrap_version@` | bootstrap package version | `bootstrap.yaml` version |
+| `#@pkg_mgr_case@` | `case "$ID"` setting `PKG_MGR` per OS | OS `pkg_mgr` |
+| `#@pkg_dispatch@` | one `pkg_<op>` dispatcher per operation | OS entries, `PKG_OPS` |
+| `#@pkg_repository_dispatch@` | `setup_repository` dispatcher | OS entries |
 
 ## Adding a supported release (same OS, e.g. Ubuntu 28.04)
 
-1. `config/platforms.sh`: add a `platform_row`
-   (`<os> <version> <distro> <codename> <sha256-of-bootstrap-package> supported [rolling]`).
-   The sha256 must be the real published checksum — verify it before
+1. `config/platforms.yaml`: add a release entry under the OS's `releases`
+   (`version`, `distro`, `codename`, `bootstrap_sha256`, `status: supported`,
+   and `rolling: true` for the Rolling host). **Quote `version`** — an
+   unquoted `28.04` would be read as a number and lose digits. The
+   `bootstrap_sha256` must be the real published checksum — verify it before
    committing (see `tests/verify-download.sh` conventions in AGENTS-style docs).
-2. `config/distros.sh`: ensure the distro has a `distro_row` (plus
-   `distro_tools` / `skip_keys` if it is offered by `setup-source.sh`).
+2. `config/distros.yaml`: ensure the distro has a `distributions` entry (plus
+   `source_tools` / `rosdep_skip_keys` if it is offered by `setup-source.sh`).
 3. `sh build.sh`, review the diff (detection tables and derived messages
    change), run `bash tests/build-scripts.sh` and the other suites.
 4. Update `README.md` tables — but never touch the
@@ -109,15 +128,15 @@ surviving into the output fails the build.
 
 The layer structure is ready, but only Ubuntu/apt is implemented so far:
 
-1. `config/platforms.sh`: `os_row <id> <Display Name> <pkg mgr>`,
-   `platform_row`s, and `arch_row <id> <arch>...`. `<pkg mgr>` must be a name
+1. `config/platforms.yaml`: add an `oses` entry with `id`, `display`,
+   `pkg_mgr`, `architectures`, and `releases`. `<pkg_mgr>` must be a name
    listed in `PLATFORM_PKG_MGRS` in `build.sh` (add it there first).
 2. `scripts/pkgmgr/<mgr>/<mgr>.sh`: a new adapter defining every operation in
    `PKG_OPS` (`update`, `install`, `upgrade`, `enable_repository`) plus
    `<mgr>_setup_repository` (bootstrap the ROS 2 repo). Model it on
-   `scripts/pkgmgr/apt/` and add its rows to `config/manifest.sh`.
+   `scripts/pkgmgr/apt/` and add its entries to `config/manifest.yaml`.
 3. `scripts/bootstrap/detect-platform-*.sh`: add a `/etc/os-release` `$ID`
-   branch for the OS. `PKG_MGR` is set automatically from `os_row` via the
+   branch for the OS. `PKG_MGR` is set automatically from the OS entry via the
    `#@pkg_mgr_case@` marker, so no per-OS dispatch code is written by hand.
 4. Derived messages (unsupported-OS text, usage lists, the dispatcher) come
    from the config tables; only genuinely OS-specific text needs new fragments.

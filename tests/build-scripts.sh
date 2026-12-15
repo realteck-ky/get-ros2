@@ -159,37 +159,48 @@ config_probe() {
     }
     cp "$root/config/$file" "$sandbox/config/config/$file"
 }
-config_probe "single quote in a value" platforms.sh \
-    "/^platform_row[[:space:]][[:space:]]*ubuntu/s/resolute/res'olite/" 'forbidden quote character'
-config_probe 'duplicate release row' platforms.sh \
-    '$a platform_row ubuntu 22.04 humble jammy 110b9a462d55252decb8b7c816f61c2ba0d9890ce5fb93ac504e97cae5860d76 supported' \
+config_probe "single quote in a value" platforms.yaml \
+    's/codename: resolute/codename: res'"'"'olite/' 'forbidden quote character'
+config_probe 'duplicate release' platforms.yaml \
+    '$a\      - version: "22.04"\n        distro: humble\n        codename: jammy\n        bootstrap_sha256: 110b9a462d55252decb8b7c816f61c2ba0d9890ce5fb93ac504e97cae5860d76\n        status: supported' \
     'duplicate platform row: ubuntu 22.04'
-config_probe 'non-hex bootstrap checksum' platforms.sh \
+config_probe 'non-hex bootstrap checksum' platforms.yaml \
     's/f31d84adf5054c7d60ded0e82c0f776a77ea33af53d08f40b9ad7c94cca55296/x31d84adf5054c7d60ded0e82c0f776a77ea33af53d08f40b9ad7c94cca55296/' \
     'bootstrap sha256 is not lowercase hex'
-config_probe 'short bootstrap checksum' platforms.sh \
+config_probe 'short bootstrap checksum' platforms.yaml \
     's/e70bc980395f4a3b366b9c5e7f8f9b4d63a4064fb115f6ff3bc52f7faa02ef69/e70bc98/' \
     'bootstrap sha256 is not 64 characters'
-config_probe 'row for an unknown os id' platforms.sh \
-    's/^arch_row[[:space:]][[:space:]]*ubuntu/arch_row notanos/' 'arch_row for unknown os id: notanos'
-config_probe 'unknown platform_row flag' platforms.sh \
-    's/[[:space:]]*supported[[:space:]]*rolling$/ supported beta/' 'unknown platform_row flag'
-config_probe 'distro without a tools row' distros.sh \
-    '/^distro_tools[[:space:]][[:space:]]*humble/d' 'humble must match exactly one distro_tools row (found 0)'
-config_probe 'distro with two tools rows' distros.sh \
-    '$a distro_tools humble python3-some-tool' 'humble must match exactly one distro_tools row (found 2)'
-config_probe 'distro without a skip_keys row' distros.sh \
-    '/^skip_keys[[:space:]][[:space:]]*jazzy/d' 'jazzy must match exactly one skip_keys row (found 0)'
-config_probe 'unknown row kind' distros.sh \
-    's/^skip_keys[[:space:]][[:space:]]*jazzy/skipkeyz jazzy/' 'unknown row kind in distros table'
-ok 'malformed config rows abort the build with a named reason'
+config_probe 'os entry without a releases list' platforms.yaml \
+    '/^oses:/a\  - id: notanos\n    display: NotAnOS\n    pkg_mgr: apt\n    architectures: [amd64]' \
+    'every os needs a releases list'
+config_probe 'unknown release status' platforms.yaml \
+    's/status: supported$/status: beta/' 'status must be supported or eol'
+config_probe 'unquoted release version' platforms.yaml \
+    's/version: "22.04"/version: 22.04/' 'release version must be quoted'
+config_probe 'unquoted bootstrap version' bootstrap.yaml \
+    's/version: "1.3.0"/version: 1.30/' 'version must be a quoted string'
+# Rename a source_tools key (the block-form "humble:" line) so a source
+# distro matches zero tool entries, leaving the YAML otherwise valid.
+config_probe 'distro without a tools entry' distros.yaml \
+    's/^  humble:$/  humboldt:/' 'humble must match exactly one distro_tools row (found 0)'
+config_probe 'distro without a skip_keys entry' distros.yaml \
+    's/^  jazzy: \[/  jazzyx: [/' 'jazzy must match exactly one skip_keys row (found 0)'
+# A distro matching two tool entries (an extra lyrical key next to the
+# lyrical|rolling alternation) must also abort the build.
+config_probe 'distro with two tool entries' distros.yaml \
+    '/^  lyrical|rolling:$/i\  lyrical:\n    - python3-mypy' \
+    'lyrical must match exactly one distro_tools row (found 2)'
+# A structural rename (dropping the distributions key) is caught by the
+# empty-row guard.
+config_probe 'missing distributions key' distros.yaml \
+    's/^distributions:/distro:/' 'missing or empty distributions'
+ok 'malformed YAML config aborts the build with a named reason'
 
 # 12b. Package-manager seam guards: the dispatcher must stay wired.
 copy_repo "$sandbox/pkgmgr"
-sed -i 's/^os_row[[:space:]][[:space:]]*ubuntu[[:space:]][[:space:]]*Ubuntu[[:space:]][[:space:]]*apt$/os_row ubuntu Ubuntu dnf/' \
-    "$sandbox/pkgmgr/config/platforms.sh"
+sed -i 's/pkg_mgr: apt/pkg_mgr: dnf/' "$sandbox/pkgmgr/config/platforms.yaml"
 sh "$sandbox/pkgmgr/build.sh" --check >/dev/null 2>"$sandbox/pkgmgr.err" &&
-    fail 'an unknown pkg mgr in os_row was accepted'
+    fail 'an unknown pkg mgr in an os entry was accepted'
 grep -q 'unknown pkg mgr: dnf' "$sandbox/pkgmgr.err" ||
     fail 'the pkg mgr guard named the wrong problem'
 copy_repo "$sandbox/pkgmgr2"
@@ -217,8 +228,8 @@ ok 'the pkg_* dispatch seam refuses unknown managers and missing adapters'
 # 13. Table-driven extension: a new supported row must appear in both
 # generated detection tables and in the derived messages.
 copy_repo "$sandbox/extend"
-printf 'platform_row ubuntu 99.04 zany zoneland 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef supported\n' \
-    >> "$sandbox/extend/config/platforms.sh"
+printf '      - version: "99.04"\n        distro: zany\n        codename: zoneland\n        bootstrap_sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n        status: supported\n' \
+    >> "$sandbox/extend/config/platforms.yaml"
 sh "$sandbox/extend/build.sh" > /dev/null
 grep -q '        99.04)' "$sandbox/extend/install.sh" ||
     fail 'a new platform row is absent from install.sh'
