@@ -79,26 +79,26 @@ PKG_OPS='update install upgrade enable_repository'
 # strict helpers below turn those into named build failures.
 
 platform_data=$(yq -r '
-    .oses[] as $os |
+    .platforms[] as $os |
     if ($os.releases | type) != "!!seq" then
         "NO_RELEASES " + $os.id
     else
         ($os.releases[] |
             if .status == "supported" then
                 "platform_row " + $os.id + " " + .version + " " + .distro + " " +
-                .codename + " " + .bootstrap_sha256 + " supported" +
+                .codename + " " + .repository_config_sha256 + " supported" +
                 (if .rolling then " rolling" else "" end)
             elif .status == "eol" then
                 "platform_row " + $os.id + " " + .version + " - - - eol " + .message
             else "BAD_STATUS " + $os.id + " " + .version + " " + (.status | tostring)
             end)
     end,
-    .oses[] | "os_row " + .id + " " + .display + " " + .pkg_mgr,
-    .oses[] | "arch_row " + .id + " " + (.architectures | join(" "))
+    .platforms[] | "os_row " + .id + " " + .display + " " + .pkg_mgr,
+    .platforms[] | "arch_row " + .id + " " + (.architectures | join(" "))
 ' "$CONFIG/platforms.yaml" 2>/dev/null) ||
-    fail 'config/platforms.yaml: cannot read oses[] (need id, display, pkg_mgr, architectures, releases)'
+    fail 'config/platforms.yaml: cannot read platforms[] (need id, display, pkg_mgr, architectures, releases)'
 [ -n "$platform_data" ] ||
-    fail 'config/platforms.yaml: missing or empty oses[] list'
+    fail 'config/platforms.yaml: missing or empty platforms[] list'
 distro_rows=$(yq -r '.distributions[] | "distro_row " + .name + " " + (.targets | join(" "))' \
     "$CONFIG/distros.yaml" 2>/dev/null) || distro_rows=''
 tools_rows=$(yq -r '.source_tools | to_entries[] | "distro_tools " + .key + " " + (.value | join(" "))' \
@@ -111,24 +111,24 @@ skip_rows=$(yq -r '.rosdep_skip_keys | to_entries[] | "skip_keys " + .key + " " 
 distro_data="$distro_rows
 $tools_rows
 $skip_rows"
-bootstrap_version=$(yq -r '.version' "$CONFIG/bootstrap.yaml" 2>/dev/null) ||
-    fail 'config/bootstrap.yaml: cannot read version'
+repo_config_version=$(yq -r '.version' "$CONFIG/repository.yaml" 2>/dev/null) ||
+    fail 'config/repository.yaml: cannot read version'
 
-# YAML type discipline: a release version or the bootstrap version written
-# without quotes is parsed as a number (22.04 -> 22.04, 1.30 -> 1.3), which
-# would silently corrupt the detection table. yq reports the node kind, so
-# reject anything that is not a string.
-bad_type=$(yq -r '[.oses[] | select(.releases) | .releases[] |
+# YAML type discipline: a release version or the repository configuration package version
+# written without quotes is parsed as a number (22.04 -> 22.04, 1.30 -> 1.3),
+# which would silently corrupt the detection table. yq reports the node kind,
+# so reject anything that is not a string.
+bad_type=$(yq -r '[.platforms[] | select(.releases) | .releases[] |
     select((.version | tag) != "!!str") | .version | tostring] | join(",")' \
     "$CONFIG/platforms.yaml" 2>/dev/null)
 case $bad_type in
     *[0-9]*)
         fail "config/platforms.yaml: release version must be quoted (a number loses digits): $bad_type" ;;
 esac
-if [ "$(yq -r '.version | tag' "$CONFIG/bootstrap.yaml" 2>/dev/null)" != '!!str' ]; then
-    fail 'config/bootstrap.yaml: version must be a quoted string'
+if [ "$(yq -r '.version | tag' "$CONFIG/repository.yaml" 2>/dev/null)" != '!!str' ]; then
+    fail 'config/repository.yaml: version must be a quoted string'
 fi
-[ -n "$bootstrap_version" ] || fail 'config/bootstrap.yaml: bootstrap version missing'
+[ -n "$repo_config_version" ] || fail 'config/repository.yaml: version missing'
 printf '%s\n' "$platform_data" | grep -q '^BAD_STATUS ' &&
     fail "config/platforms.yaml: release status must be supported or eol"
 printf '%s\n' "$platform_data" | grep -q '^NO_RELEASES ' &&
@@ -146,9 +146,9 @@ $platform_data
 $distro_data
 CONFIGROWS
 
-case $bootstrap_version in
+case $repo_config_version in
     *"'"* | *'"'* | *'\'*)
-        fail "forbidden quote character in bootstrap version: $bootstrap_version" ;;
+        fail "forbidden quote character in repository configuration package version: $repo_config_version" ;;
 esac
 
 os_exists() {
@@ -273,10 +273,10 @@ validate_config() {
                     supported)
                         case $p_sha in
                             '' | *[!0-9a-f]*)
-                                fail "bootstrap sha256 is not lowercase hex: $p_id $p_version" ;;
+                                fail "repository configuration sha256 is not lowercase hex: $p_id $p_version" ;;
                         esac
                         [ "${#p_sha}" -eq 64 ] ||
-                            fail "bootstrap sha256 is not 64 characters: $p_id $p_version"
+                            fail "repository configuration sha256 is not 64 characters: $p_id $p_version"
                         [ -n "$p_distro" ] && [ -n "$p_codename" ] ||
                             fail "supported row needs distro and codename: $p_id $p_version"
                         case "$#" in
@@ -413,7 +413,7 @@ validate_cross_references() {
 
 validate_pkg_adapters() {
     # Every package manager used by an os_row must ship an adapter that
-    # implements every pkg_* operation, plus the ROS 2 repository bootstrap
+    # implements every pkg_* operation, plus the ROS 2 repository configuration
     # somewhere under its directory (apt keeps setup_repository in the
     # per-entry-point repository-{install,source}.sh fragments).
     for mgr in $(unique_pkg_mgrs); do
@@ -467,7 +467,7 @@ render_platform_case() {
                 if ($7 == "supported") {
                     printf "        %s)\n", $3
                     printf "            EXPECTED_DISTRO=%s; CODENAME=%s\n", $4, $5
-                    printf "            BOOTSTRAP_SHA256=%s ;;\n", $6
+                    printf "            REPO_CONFIG_SHA256=%s ;;\n", $6
                 } else if ($7 == "eol") {
                     msg = $0
                     sub(/^platform_row [^ ]+ [^ ]+ [^ ]+ [^ ]+ [^ ]+ eol /, "", msg)
@@ -526,8 +526,8 @@ render_pkg_dispatch() {
     done
 }
 
-# setup_repository is the per-OS bootstrap of the ROS 2 package repository;
-# it dispatches to <mgr>_setup_repository like the other operations.
+# setup_repository installs the per-OS ROS 2 package repository configuration
+# package; it dispatches to <mgr>_setup_repository like the other operations.
 render_pkg_repository_dispatch() {
     printf 'setup_repository() {\n    case "$PKG_MGR" in\n'
     unique_pkg_mgrs | awk '{ printf "        %s) %s_setup_repository ;;\n", $1, $1 }'
@@ -617,8 +617,8 @@ render_line() {
             *'#@rolling_version@'*)
                 line=$(inline_replace "$line" '#@rolling_version@' "$rolling_version")
                 continue ;;
-            *'#@bootstrap_version@'*)
-                line=$(inline_replace "$line" '#@bootstrap_version@' "$bootstrap_version")
+            *'#@repository_version@'*)
+                line=$(inline_replace "$line" '#@repository_version@' "$repo_config_version")
                 continue ;;
             *'#@'*)
                 fail "unknown inline token in $2: $line" ;;

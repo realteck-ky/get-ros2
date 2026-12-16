@@ -37,7 +37,7 @@ DISTRO=${GET_ROS2_DISTRO:-rolling}
 USE_SUDO=0
 WORK_DIR=
 LOG_FILE=
-BOOTSTRAP_VERSION=1.3.0
+REPO_CONFIG_VERSION=1.3.0
 
 say() { printf '[%s] %s\n' "$PROGRAM" "$*"; }
 
@@ -121,13 +121,13 @@ detect_platform() {
     case "$VERSION_ID" in
         22.04)
             EXPECTED_DISTRO=humble; CODENAME=jammy
-            BOOTSTRAP_SHA256=110b9a462d55252decb8b7c816f61c2ba0d9890ce5fb93ac504e97cae5860d76 ;;
+            REPO_CONFIG_SHA256=110b9a462d55252decb8b7c816f61c2ba0d9890ce5fb93ac504e97cae5860d76 ;;
         24.04)
             EXPECTED_DISTRO=jazzy; CODENAME=noble
-            BOOTSTRAP_SHA256=f31d84adf5054c7d60ded0e82c0f776a77ea33af53d08f40b9ad7c94cca55296 ;;
+            REPO_CONFIG_SHA256=f31d84adf5054c7d60ded0e82c0f776a77ea33af53d08f40b9ad7c94cca55296 ;;
         26.04)
             EXPECTED_DISTRO=lyrical; CODENAME=resolute
-            BOOTSTRAP_SHA256=e70bc980395f4a3b366b9c5e7f8f9b4d63a4064fb115f6ff3bc52f7faa02ef69 ;;
+            REPO_CONFIG_SHA256=e70bc980395f4a3b366b9c5e7f8f9b4d63a4064fb115f6ff3bc52f7faa02ef69 ;;
         20.04) die E_OS 'ROS 2 Foxy for Ubuntu 20.04 has reached end of life. Upgrade to a supported Ubuntu LTS release before running this installer.' 3 ;;
         *) die E_OS "Ubuntu $VERSION_ID is not supported. Use Ubuntu 22.04, 24.04, or 26.04." 3 ;;
     esac
@@ -199,7 +199,7 @@ require_privileges() {
 
 cleanup() {
     if [ -n "$WORK_DIR" ]; then
-        rm -f "$WORK_DIR/ros2-apt-source.deb" "$WORK_DIR/bootstrap.sha256" "$WORK_DIR/status" "$WORK_DIR/step.log"
+        rm -f "$WORK_DIR/ros2-apt-source.deb" "$WORK_DIR/repo-config.sha256" "$WORK_DIR/status" "$WORK_DIR/step.log"
     fi
 }
 
@@ -391,16 +391,16 @@ apt_setup_repository() {
         esac
         say 'Refreshing the ROS 2 repository configuration for this Ubuntu release.'
     fi
-    BOOTSTRAP_URL=https://github.com/ros-infrastructure/ros-apt-source/releases/download/$BOOTSTRAP_VERSION/ros2-apt-source_$BOOTSTRAP_VERSION.${CODENAME}_all.deb
-    BOOTSTRAP_FILE=${WORK_DIR:-/tmp/get-ros2-source.DRY-RUN}/ros2-apt-source.deb
+    REPO_CONFIG_URL=https://github.com/ros-infrastructure/ros-apt-source/releases/download/$REPO_CONFIG_VERSION/ros2-apt-source_$REPO_CONFIG_VERSION.${CODENAME}_all.deb
+    REPO_CONFIG_FILE=${WORK_DIR:-/tmp/get-ros2-source.DRY-RUN}/ros2-apt-source.deb
     run 'Download the official repository configuration package' curl --fail --silent --show-error --location \
         --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 \
-        --connect-timeout 15 --max-time 180 --output "$BOOTSTRAP_FILE" "$BOOTSTRAP_URL"
+        --connect-timeout 15 --max-time 180 --output "$REPO_CONFIG_FILE" "$REPO_CONFIG_URL"
     if [ "$DRY_RUN" -eq 0 ]; then
-        printf '%s  %s\n' "$BOOTSTRAP_SHA256" "$BOOTSTRAP_FILE" > "$WORK_DIR/bootstrap.sha256" || die E_LOG 'Unable to create the checksum file.'
+        printf '%s  %s\n' "$REPO_CONFIG_SHA256" "$REPO_CONFIG_FILE" > "$WORK_DIR/repo-config.sha256" || die E_LOG 'Unable to create the checksum file.'
     fi
-    run 'Verify the SHA-256 checksum' sha256sum --check "${WORK_DIR:-/tmp/get-ros2-source.DRY-RUN}/bootstrap.sha256"
-    run_root 'Configure the ROS 2 APT repository and signing keys' dpkg --install "$BOOTSTRAP_FILE"
+    run 'Verify the SHA-256 checksum' sha256sum --check "${WORK_DIR:-/tmp/get-ros2-source.DRY-RUN}/repo-config.sha256"
+    run_root 'Configure the ROS 2 APT repository and signing keys' dpkg --install "$REPO_CONFIG_FILE"
 }
 
 # A standalone download must include these helpers; no remote shell library is sourced.

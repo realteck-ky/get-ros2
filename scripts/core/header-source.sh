@@ -37,4 +37,4 @@ DISTRO=${GET_ROS2_DISTRO:-rolling}
 USE_SUDO=0
 WORK_DIR=
 LOG_FILE=
-BOOTSTRAP_VERSION=#@bootstrap_version@
+REPO_CONFIG_VERSION=#@repository_version@

@@ -16,7 +16,7 @@ read-only). Its one dependency is [mikefarah yq](https://github.com/mikefarah/yq
 v4, used only to read the YAML config tables (the published scripts stay
 dependency-free). GitHub's hosted Ubuntu runners ship `yq` pre-installed; to
 install it locally, download the binary and verify its published SHA-256
-(same pin-the-checksum convention as the bootstrap packages):
+(same pin-the-checksum convention as the repository configuration packages):
 
 ```sh
 VERSION=v4.54.3
@@ -40,9 +40,9 @@ contracts, plus config-table validation, on every push.
 | `scripts/pkgmgr/pkg-dispatch.sh` | generated `pkg_*` dispatcher (the seam) |
 | `scripts/features/` | install / diagnose / source-build features |
 | `config/manifest.yaml` | **concatenation order** of both scripts (one component per fragment) |
-| `config/platforms.yaml` | OSes, their per-release data (distro, codename, bootstrap sha256, status), and supported architectures |
+| `config/platforms.yaml` | OSes, their per-release data (distro, codename, repository configuration sha256, status), and supported architectures |
 | `config/distros.yaml` | distro availability, per-distro dev-tools packages, rosdep skip-keys |
-| `config/bootstrap.yaml` | ros2-<distro>-<apt,rpm> bootstrap package version |
+| `config/repository.yaml` | version of the package that configures the ROS 2 repository (ros2-apt-source for apt) |
 
 ## The manifest
 
@@ -83,7 +83,7 @@ adapter:
 | `pkg_install <step> <pkg>...` | `apt_install` |
 | `pkg_upgrade <step> <pkg>...` | `apt_upgrade` (installs `--only-upgrade`) |
 | `pkg_enable_repository <step> <name>` | `apt_enable_repository` |
-| `setup_repository` | `apt_setup_repository` (bootstrap the ROS 2 repo) |
+| `setup_repository` | `apt_setup_repository` (configure the ROS 2 repository) |
 
 Adapters implement the same signature: `$1` is the human-readable step name
 passed to `run_root`, the rest are arguments. `build.sh` refuses to generate
@@ -104,7 +104,7 @@ surviving into the output fails the build.
 | `#@distro_whitelist install@` / `... source@` | `--distro` acceptance case | `distributions[].targets` |
 | `#@distro_tools@` | per-distro dev-tools package case | `source_tools` |
 | `#@skip_keys@` | `rosdep install --skip-keys` arguments | `rosdep_skip_keys` |
-| `#@bootstrap_version@` | bootstrap package version | `bootstrap.yaml` version |
+| `#@repository_version@` | repository configuration package version | `repository.yaml` version |
 | `#@pkg_mgr_case@` | `case "$ID"` setting `PKG_MGR` per OS | OS `pkg_mgr` |
 | `#@pkg_dispatch@` | one `pkg_<op>` dispatcher per operation | OS entries, `PKG_OPS` |
 | `#@pkg_repository_dispatch@` | `setup_repository` dispatcher | OS entries |
@@ -112,11 +112,14 @@ surviving into the output fails the build.
 ## Adding a supported release (same OS, e.g. Ubuntu 28.04)
 
 1. `config/platforms.yaml`: add a release entry under the OS's `releases`
-   (`version`, `distro`, `codename`, `bootstrap_sha256`, `status: supported`,
-   and `rolling: true` for the Rolling host). **Quote `version`** — an
-   unquoted `28.04` would be read as a number and lose digits. The
-   `bootstrap_sha256` must be the real published checksum — verify it before
-   committing (see `tests/verify-download.sh` conventions in AGENTS-style docs).
+   (`version`, `distro`, `codename`, `repository_config_sha256`,
+   `status: supported`, and `rolling: true` for the Rolling host). **Quote
+   `version`** — an unquoted `28.04` would be read as a number and lose
+   digits. `repository_config_sha256` is the SHA-256 of the repository
+   configuration package (the distribution-specific `ros2-apt-source`-style
+   package that configures the ROS 2 repository and signing keys); it must
+   be the real published checksum — verify it before committing (see
+   `tests/verify-download.sh` conventions in AGENTS-style docs).
 2. `config/distros.yaml`: ensure the distro has a `distributions` entry (plus
    `source_tools` / `rosdep_skip_keys` if it is offered by `setup-source.sh`).
 3. `sh build.sh`, review the diff (detection tables and derived messages
@@ -128,12 +131,12 @@ surviving into the output fails the build.
 
 The layer structure is ready, but only Ubuntu/apt is implemented so far:
 
-1. `config/platforms.yaml`: add an `oses` entry with `id`, `display`,
+1. `config/platforms.yaml`: add a `platforms` entry with `id`, `display`,
    `pkg_mgr`, `architectures`, and `releases`. `<pkg_mgr>` must be a name
    listed in `PLATFORM_PKG_MGRS` in `build.sh` (add it there first).
 2. `scripts/pkgmgr/<mgr>/<mgr>.sh`: a new adapter defining every operation in
    `PKG_OPS` (`update`, `install`, `upgrade`, `enable_repository`) plus
-   `<mgr>_setup_repository` (bootstrap the ROS 2 repo). Model it on
+   `<mgr>_setup_repository` (configure the ROS 2 repository). Model it on
    `scripts/pkgmgr/apt/` and add its entries to `config/manifest.yaml`.
 3. `scripts/bootstrap/detect-platform-*.sh`: add a `/etc/os-release` `$ID`
    branch for the OS. `PKG_MGR` is set automatically from the OS entry via the

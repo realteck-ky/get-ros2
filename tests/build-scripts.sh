@@ -162,22 +162,22 @@ config_probe() {
 config_probe "single quote in a value" platforms.yaml \
     's/codename: resolute/codename: res'"'"'olite/' 'forbidden quote character'
 config_probe 'duplicate release' platforms.yaml \
-    '$a\      - version: "22.04"\n        distro: humble\n        codename: jammy\n        bootstrap_sha256: 110b9a462d55252decb8b7c816f61c2ba0d9890ce5fb93ac504e97cae5860d76\n        status: supported' \
+    '$a\      - version: "22.04"\n        distro: humble\n        codename: jammy\n        repository_config_sha256: 110b9a462d55252decb8b7c816f61c2ba0d9890ce5fb93ac504e97cae5860d76\n        status: supported' \
     'duplicate platform row: ubuntu 22.04'
-config_probe 'non-hex bootstrap checksum' platforms.yaml \
+config_probe 'non-hex repository configuration checksum' platforms.yaml \
     's/f31d84adf5054c7d60ded0e82c0f776a77ea33af53d08f40b9ad7c94cca55296/x31d84adf5054c7d60ded0e82c0f776a77ea33af53d08f40b9ad7c94cca55296/' \
-    'bootstrap sha256 is not lowercase hex'
-config_probe 'short bootstrap checksum' platforms.yaml \
+    'repository configuration sha256 is not lowercase hex'
+config_probe 'short repository configuration checksum' platforms.yaml \
     's/e70bc980395f4a3b366b9c5e7f8f9b4d63a4064fb115f6ff3bc52f7faa02ef69/e70bc98/' \
-    'bootstrap sha256 is not 64 characters'
+    'repository configuration sha256 is not 64 characters'
 config_probe 'os entry without a releases list' platforms.yaml \
-    '/^oses:/a\  - id: notanos\n    display: NotAnOS\n    pkg_mgr: apt\n    architectures: [amd64]' \
+    '/^platforms:/a\  - id: notanos\n    display: NotAnOS\n    pkg_mgr: apt\n    architectures: [amd64]' \
     'every os needs a releases list'
 config_probe 'unknown release status' platforms.yaml \
     's/status: supported$/status: beta/' 'status must be supported or eol'
 config_probe 'unquoted release version' platforms.yaml \
     's/version: "22.04"/version: 22.04/' 'release version must be quoted'
-config_probe 'unquoted bootstrap version' bootstrap.yaml \
+config_probe 'unquoted repository package version' repository.yaml \
     's/version: "1.3.0"/version: 1.30/' 'version must be a quoted string'
 # Rename a source_tools key (the block-form "humble:" line) so a source
 # distro matches zero tool entries, leaving the YAML otherwise valid.
@@ -216,7 +216,7 @@ sed -i '/^apt_setup_repository()/,/^}/d' \
 sh "$sandbox/pkgmgr3/build.sh" --check >/dev/null 2>"$sandbox/pkgmgr3.err" &&
     fail 'a pkg mgr without apt_setup_repository() was accepted'
 grep -q 'never defines apt_setup_repository' "$sandbox/pkgmgr3.err" ||
-    fail 'the repository bootstrap guard named the wrong problem'
+    fail 'the repository configuration guard named the wrong problem'
 copy_repo "$sandbox/pkgmgr4"
 sed -i '/#@pkg_mgr_case@/d' "$sandbox/pkgmgr4/scripts/bootstrap/detect-platform-install.sh"
 sh "$sandbox/pkgmgr4/build.sh" --check >/dev/null 2>"$sandbox/pkgmgr4.err" &&
@@ -228,7 +228,7 @@ ok 'the pkg_* dispatch seam refuses unknown managers and missing adapters'
 # 13. Table-driven extension: a new supported row must appear in both
 # generated detection tables and in the derived messages.
 copy_repo "$sandbox/extend"
-printf '      - version: "99.04"\n        distro: zany\n        codename: zoneland\n        bootstrap_sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n        status: supported\n' \
+printf '      - version: "99.04"\n        distro: zany\n        codename: zoneland\n        repository_config_sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n        status: supported\n' \
     >> "$sandbox/extend/config/platforms.yaml"
 sh "$sandbox/extend/build.sh" > /dev/null
 grep -q '        99.04)' "$sandbox/extend/install.sh" ||
