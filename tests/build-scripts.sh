@@ -199,6 +199,10 @@ config_probe 'duplicate os id' platforms.yaml \
 config_probe 'supported release for a source-only distro' platforms.yaml \
     '$a\      - version: "28.04"\n        distro: rolling\n        codename: future\n        repository_config_sha256: e70bc980395f4a3b366b9c5e7f8f9b4d63a4064fb115f6ff3bc52f7faa02ef69\n        status: supported' \
     'which is not an install distro'
+config_probe 'shell substitution in tools pattern' distros.yaml \
+    's/^  humble:$/  humble|`id`:/' 'distro_tools pattern has forbidden characters'
+config_probe 'shell substitution in skip keys pattern' distros.yaml \
+    's/^  jazzy: \[/  jazzy|`id`: [/' 'skip_keys pattern has forbidden characters'
 # A structural rename (dropping the distributions key) is caught by the
 # empty-row guard.
 config_probe 'missing distributions key' distros.yaml \
@@ -218,6 +222,19 @@ sh "$sandbox/architecture/build.sh" >/dev/null 2>"$sandbox/architecture.err" &&
 grep -q 'arch_row needs <id> <arch>' "$sandbox/architecture.err" ||
     fail 'the empty architecture list was not identified'
 ok 'single architecture is accepted and an empty list is rejected'
+
+copy_repo "$sandbox/yq-errors"
+printf 'platforms: [\n' > "$sandbox/yq-errors/config/platforms.yaml"
+sh "$sandbox/yq-errors/build.sh" >/dev/null 2>"$sandbox/yq-errors.err" &&
+    fail 'malformed platforms YAML was accepted'
+grep -q 'config/platforms.yaml: cannot read platforms' "$sandbox/yq-errors.err" ||
+    fail 'malformed platforms YAML was not identified'
+printf 'platforms: []\n' > "$sandbox/yq-errors/config/platforms.yaml"
+sh "$sandbox/yq-errors/build.sh" >/dev/null 2>"$sandbox/yq-errors.err" &&
+    fail 'an empty platform list was accepted'
+grep -q 'missing or empty platforms' "$sandbox/yq-errors.err" ||
+    fail 'the empty platform list was not identified'
+ok 'platform extraction rejects malformed YAML and empty data'
 
 mkdir -p "$sandbox/old-yq"
 cat > "$sandbox/old-yq/yq" <<'EOF'
@@ -299,6 +316,89 @@ for target in install source; do
         fail "the missing $target adapter was not identified"
 done
 ok 'the pkg_* dispatch seam refuses unknown managers and missing adapters'
+
+copy_repo "$sandbox/multiple-managers"
+sed -i "s/PLATFORM_PKG_MGRS='apt'/PLATFORM_PKG_MGRS='apt mock'/" \
+    "$sandbox/multiple-managers/build.sh"
+mkdir -p "$sandbox/multiple-managers/scripts/pkgmgr/mock"
+cat > "$sandbox/multiple-managers/scripts/pkgmgr/mock/mock.sh" <<'EOF'
+mock_update() { :; }
+mock_install() { :; }
+mock_upgrade() { :; }
+mock_enable_repository() { :; }
+mock_setup_repository() { :; }
+EOF
+cat >> "$sandbox/multiple-managers/config/manifest.yaml" <<'EOF'
+  - path: pkgmgr/mock/mock.sh
+    targets: [install, source]
+EOF
+cat >> "$sandbox/multiple-managers/config/platforms.yaml" <<'EOF'
+  - id: foo.bar
+    display: Example
+    pkg_mgr: mock
+    architectures: [amd64]
+    releases:
+      - version: "28.04"
+        status: eol
+        message: unsupported
+  - id: fooxbar
+    display: Example
+    pkg_mgr: apt
+    architectures: [amd64]
+    releases:
+      - version: "28.04"
+        status: eol
+        message: unsupported
+  - id: "01"
+    display: LeadingZero
+    pkg_mgr: apt
+    architectures: [arch01]
+    releases:
+      - version: "28.04"
+        status: eol
+        message: unsupported
+  - id: "1"
+    display: NoLeadingZero
+    pkg_mgr: apt
+    architectures: [arch1]
+    releases:
+      - version: "28.04"
+        status: eol
+        message: unsupported
+EOF
+printf '%s\n' '#@arch_case 01@' '#@arch_case 1@' \
+    >> "$sandbox/multiple-managers/scripts/bootstrap/detect-platform-install.sh"
+sh "$sandbox/multiple-managers/build.sh" >/dev/null ||
+    fail 'distinct OS IDs or multiple managers were rejected'
+grep -q 'arch01)' "$sandbox/multiple-managers/install.sh" ||
+    fail 'OS ID 01 did not retain its architecture'
+grep -q 'arch1)' "$sandbox/multiple-managers/install.sh" ||
+    fail 'OS ID 1 did not retain its architecture'
+for script in install.sh setup-source.sh; do
+    sh -n "$sandbox/multiple-managers/$script" ||
+        fail "$script with multiple managers does not parse"
+    grep -Fq 'apt) apt_install "$@" ;;' "$sandbox/multiple-managers/$script" ||
+        fail "$script is missing apt dispatch"
+    grep -Fq 'mock) mock_install "$@" ;;' "$sandbox/multiple-managers/$script" ||
+        fail "$script is missing mock dispatch"
+    grep -q '^mock_install()' "$sandbox/multiple-managers/$script" ||
+        fail "$script is missing the mock adapter"
+done
+cat >> "$sandbox/multiple-managers/config/platforms.yaml" <<'EOF'
+  - id: foo.bar
+    display: Example
+    pkg_mgr: mock
+    architectures: [amd64]
+    releases:
+      - version: "30.04"
+        status: eol
+        message: unsupported
+EOF
+sh "$sandbox/multiple-managers/build.sh" >/dev/null 2>"$sandbox/multiple-managers.err" &&
+    fail 'a duplicate dotted OS ID was accepted'
+grep -Fq 'duplicate os_row id: foo.bar' "$sandbox/multiple-managers.err" ||
+    fail 'the duplicate dotted OS ID was not identified'
+ok 'multiple managers and distinct literal OS IDs generate correctly'
 
 # 13. A fragment may not be listed more than once.
 copy_repo "$sandbox/duplicate"

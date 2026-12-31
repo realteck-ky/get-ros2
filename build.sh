@@ -81,7 +81,7 @@ PKG_OPS='update install upgrade enable_repository'
 # Quoting problems surface here as yq errors on a missing/!str field; the
 # strict helpers below turn those into named build failures.
 
-platform_data=$(yq -r '
+platform_query=$(cat <<'YQ_SCRIPT'
     (.platforms[] as $os |
         if ($os.releases | type) != "!!seq" then
             "NO_RELEASES " + $os.id
@@ -97,7 +97,9 @@ platform_data=$(yq -r '
         end),
     (.platforms[] | "os_row " + .id + " " + .display + " " + .pkg_mgr),
     (.platforms[] | "arch_row " + .id + " " + (.architectures | join(" ")))
-' "$CONFIG/platforms.yaml" 2>/dev/null) ||
+YQ_SCRIPT
+)
+platform_data=$(yq -r "$platform_query" "$CONFIG/platforms.yaml") ||
     fail 'config/platforms.yaml: cannot read platforms[]'
 [ -n "$platform_data" ] ||
     fail 'config/platforms.yaml: missing or empty platforms[] list'
@@ -120,9 +122,13 @@ repo_config_version=$(yq -r '.version' "$CONFIG/repository.yaml" 2>/dev/null) ||
 # written without quotes is parsed as a number (22.04 -> 22.04, 1.30 -> 1.3),
 # which would silently corrupt the detection table. yq reports the node kind,
 # so reject anything that is not a string.
-bad_type=$(yq -r '[.platforms[] | select(.releases) | .releases[] |
-    select((.version | tag) != "!!str") | .version | tostring] | join(",")' \
-    "$CONFIG/platforms.yaml" 2>/dev/null)
+version_type_query=$(cat <<'YQ_SCRIPT'
+    [.platforms[] | select(.releases) | .releases[] |
+        select((.version | tag) != "!!str") | .version | tostring] | join(",")
+YQ_SCRIPT
+)
+bad_type=$(yq -r "$version_type_query" "$CONFIG/platforms.yaml") ||
+    fail 'config/platforms.yaml: cannot read release version types'
 case $bad_type in
     *[0-9]*)
         fail "config/platforms.yaml: release version must be quoted (a number loses digits): $bad_type" ;;
@@ -157,7 +163,8 @@ esac
 
 os_exists() {
     printf '%s\n' "$platform_data" |
-        grep -Eq "^os_row $1( |$)"
+        awk -v id="$1" '$1 == "os_row" && ("x" $2) == ("x" id) { found = 1 }
+            END { exit !found }'
 }
 
 # Package managers actually used by the os_row table, in first-seen order.
@@ -168,7 +175,7 @@ unique_pkg_mgrs() {
 
 os_display_name() {
     printf '%s\n' "$platform_data" |
-        awk -v id="$1" '$1 == "os_row" && $2 == id { printf "%s", $3 }'
+        awk -v id="$1" '$1 == "os_row" && ("x" $2) == ("x" id) { printf "%s", $3 }'
 }
 
 # Join lines as: a / a or b / a, b, or c.
@@ -216,7 +223,7 @@ supported_version_list() {
     printf '%s\n' "$platform_data" |
         awk -v id="$list_id" -v display="$display" '
             { kind = $1 }
-            kind != "platform_row" || $2 != id { next }
+            kind != "platform_row" || ("x" $2) != ("x" id) { next }
             {
                 # status is the 7th field of a platform_row
                 status = $7
@@ -242,6 +249,7 @@ distro_names() {
 
 validate_config() {
     seen_versions=$(mktemp) || fail 'unable to create a temporary file'
+    seen_os=
     # shellcheck disable=SC2064
     trap "rm -f '$seen_versions'" 0 INT TERM
     while read -r row; do
@@ -256,8 +264,10 @@ validate_config() {
                     *[!A-Za-z0-9._-]*)
                         fail "os id has forbidden characters: $1" ;;
                 esac
-                [ "$(printf '%s\n' "$platform_data" | grep -Ec "^os_row $1( |\$)")" -eq 1 ] ||
-                    fail "duplicate os_row id: $1"
+                case " $seen_os " in
+                    *" $1 "*) fail "duplicate os_row id: $1" ;;
+                esac
+                seen_os="$seen_os $1"
                 case $2 in
                     *[!A-Za-z0-9._-]*)
                         fail "os display name has forbidden characters: $2" ;;
@@ -532,7 +542,7 @@ render_platform_case() {
     printf '    case "$VERSION_ID" in\n'
     printf '%s\n' "$platform_data" |
         awk -v id="$case_id" '
-            $1 == "platform_row" && $2 == id {
+            $1 == "platform_row" && ("x" $2) == ("x" id) {
                 if ($7 == "supported") {
                     printf "        %s)\n", $3
                     printf "            EXPECTED_DISTRO=%s; CODENAME=%s\n", $4, $5
@@ -552,7 +562,7 @@ render_platform_case() {
 arch_entries() {
     printf '%s\n' "$platform_data" |
         awk -v id="$1" '
-            $1 == "arch_row" && $2 == id {
+            $1 == "arch_row" && ("x" $2) == ("x" id) {
                 for (i = 3; i <= NF; i++) print $i
             }
         '

@@ -10,6 +10,11 @@ sh build.sh --check    # fail (write nothing) if the committed scripts drifted
 sh build.sh --print-manifest   # list "<target>\t<fragment>" in concatenation order
 ```
 
+On branch pushes, GitHub Actions regenerates the scripts and commits any
+differences to the same branch. Actions must be enabled and allowed to write
+to that branch. For fork PRs, the workflow runs in the fork; GitHub may
+require approval before PR checks run on the automatic commit.
+
 `build.sh` is POSIX sh and deterministic: two runs produce byte-identical
 output, and `--check` never writes into the repository (CI mounts it
 read-only). Its one dependency is [mikefarah yq](https://github.com/mikefarah/yq)
