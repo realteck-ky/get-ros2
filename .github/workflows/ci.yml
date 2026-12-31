@@ -1,0 +1,74 @@
+name: Bats shell tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  bats:
+    name: ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:22.04", "ubuntu:24.04", "ubuntu:26.04"]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Set up Bats
+        uses: bats-core/bats-action@77d6fb60505b4d0d1d73e48bd035b55074bbfb43 # 4.0.0
+        with:
+          bats-version: '1.11.0'
+          support-install: 'false'
+          assert-install: 'false'
+          detik-install: 'false'
+          file-install: 'false'
+      - name: Run Bats in Docker
+        id: bats
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          set -o pipefail
+          printf 'artifact-name=bats-%s\n' "${IMAGE//[^a-zA-Z0-9._-]/-}" >> "$GITHUB_OUTPUT"
+          mkdir -p "$RUNNER_TEMP/bats-reports"
+          docker run --rm --init \
+            -v "$PWD:/workspace:ro" \
+            -v "$HOME/.local/share/bats:/opt/bats:ro" \
+            -w /workspace \
+            "$IMAGE" \
+            bash -euo pipefail -c '
+              /opt/bats/bin/bats --formatter tap tests/test_install.bats tests/test_setup-source.bats
+            ' | tee "$RUNNER_TEMP/bats-reports/results.tap"
+      - name: Summarize test results
+        if: always()
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          {
+            printf '## Bats on %s\n\n' "$IMAGE"
+            if [ -s "$RUNNER_TEMP/bats-reports/results.tap" ]; then
+              printf '```text\n'
+              cat "$RUNNER_TEMP/bats-reports/results.tap"
+              printf '```\n'
+            else
+              printf 'No test results were produced.\n'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ steps.bats.outputs.artifact-name || format('bats-{0}', strategy.job-index) }}
+          path: ${{ runner.temp }}/bats-reports/results.tap
+          if-no-files-found: warn
+          retention-days: 7

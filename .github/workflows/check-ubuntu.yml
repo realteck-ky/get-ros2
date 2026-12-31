@@ -30,12 +30,20 @@ permissions:
 jobs:
   checks:
     name: Shell and failure checks
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Set up Bats
+        uses: bats-core/bats-action@77d6fb60505b4d0d1d73e48bd035b55074bbfb43 # 4.0.0
+        with:
+          bats-version: '1.11.0'
+          support-install: 'false'
+          assert-install: 'false'
+          detik-install: 'false'
+          file-install: 'false'
       - name: Validate the test configuration
         env:
           UBUNTU_VERSION: ${{ inputs.ubuntu }}
@@ -51,6 +59,7 @@ jobs:
           mkdir _ci
           docker run --rm --init --dns 1.1.1.1 --dns 8.8.8.8 \
             -v "$PWD:/workspace:ro" -v "$PWD/_ci:/artifacts" -w /workspace \
+            -v "$HOME/.local/share/bats:/opt/bats:ro" \
             -e DEBIAN_FRONTEND=noninteractive -e INSTALLER_SOURCE \
             "ubuntu:$UBUNTU_VERSION" bash -euo pipefail -c '
               apt-get -o APT::Update::Error-Mode=any update
@@ -70,9 +79,12 @@ jobs:
               bash tests/source-build-driver.sh
               bash tests/cache-keys.sh
               bash tests/source-setup.sh
-              bash tests/environment.sh
+              /opt/bats/bin/bats --formatter tap tests/test_install.bats tests/test_setup-source.bats
               bash tests/fetch.sh setup-source.sh setup-source.sh
-              bash tests/run.sh /tmp/installer-under-test.sh
+              sh -n /tmp/installer-under-test.sh
+              for test in fetch errors regression; do
+                bash "tests/$test.sh" /tmp/installer-under-test.sh
+              done
               cp /tmp/installer-under-test.sh /artifacts/install.sh
             '
       - name: Preserve the exact tested installer
@@ -86,7 +98,7 @@ jobs:
   install:
     name: Install ${{ matrix.variant }}
     needs: checks
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     strategy:
       fail-fast: false
