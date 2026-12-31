@@ -8,48 +8,7 @@ trap 'rm -r -- "$root"' EXIT
 mkdir "$root/bin" "$root/home"
 export TEST_SOURCE_ROOT=$root HOME=$root/home
 unset SUDO_USER SUDO_UID ROS_DISTRO AMENT_PREFIX_PATH CMAKE_PREFIX_PATH GET_ROS2_DISTRO GET_ROS2_VARIANT
-cat > "$root/bin/mock" <<'MOCK'
-#!/usr/bin/env bash
-set -euo pipefail
-# shellcheck source=/dev/null
-source "$TEST_SOURCE_ROOT/config"
-name=${0##*/}
-printf '%s %s\n' "$name" "$*" >> "$TEST_SOURCE_ROOT/calls"
-if [[ $name == "$FAIL_TOOL" && $* == *"$FAIL_MATCH"* ]]; then
-    printf '%s\n' "$FAIL_TEXT" >&2
-    exit 28
-fi
-case "$name" in
-    uname) echo "$KERNEL" ;;
-    dpkg) if [[ $* == --print-architecture ]]; then echo "$ARCH"; fi ;;
-    dpkg-query)
-        [[ $EXISTING_APT == 1 ]] || exit 1
-        if [[ $* == *'${Version}'* ]]; then echo "$APT_VERSION"; else echo installed; fi ;;
-    id)
-        if [[ $1 == -un ]]; then echo developer
-        elif [[ $# == 2 ]]; then echo 1000
-        else echo "$USER_ID"; fi ;;
-    getent) printf 'developer:x:1000:1000::%s/home:/bin/sh\n' "$TEST_SOURCE_ROOT" ;;
-    runuser) [[ $1 == -u && $2 == developer && $3 == -- ]]; shift 3; exec "$@" ;;
-    sudo) [[ $* != '-n -v' ]] || exit 0; [[ $1 == -n ]]; shift; exec "$@" ;;
-    curl)
-        while [[ $1 != --output ]]; do shift; done
-        printf 'test repository package\n' > "$2" ;;
-    apt-get)
-        [[ $LC_ALL == C && $DEBIAN_FRONTEND == noninteractive ]]
-        [[ -z $(cat) ]]
-        [[ $* != *install* || $* == *--no-remove* ]] ;;
-    rosdep)
-        case "$1" in
-            init) touch "$TEST_SOURCE_ROOT/rosdep-default.list" ;;
-            update) [[ $HOME == "$TEST_SOURCE_ROOT/home" ]]; [[ -z ${ROS_HOME:-} ]]; touch "$HOME/cache-updated" ;;
-            --version) echo 'rosdep test version' ;;
-            *) exit 99 ;;
-        esac ;;
-    cc|c++|cmake|git|vcs|colcon|locale-gen|add-apt-repository) ;;
-    *) exit 99 ;;
-esac
-MOCK
+cp "$directory/mock-command.sh" "$root/bin/mock"
 chmod +x "$root/bin/mock"
 for tool in uname dpkg dpkg-query id getent runuser sudo curl apt-get rosdep cc c++ cmake git vcs colcon locale-gen add-apt-repository; do ln -s mock "$root/bin/$tool"; done
 export PATH="$root/bin:$PATH"

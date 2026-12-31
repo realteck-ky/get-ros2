@@ -48,7 +48,7 @@ jobs:
             -w /workspace \
             "$IMAGE" \
             bash -euo pipefail -c '
-              /opt/bats/bin/bats --formatter tap tests/test_install.bats tests/test_setup-source.bats
+              /opt/bats/bin/bats --formatter tap tests/*.bats
             ' | tee "$RUNNER_TEMP/bats-reports/results.tap"
       - name: Summarize test results
         if: always()

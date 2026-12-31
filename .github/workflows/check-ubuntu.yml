@@ -79,7 +79,7 @@ jobs:
               bash tests/source-build-driver.sh
               bash tests/cache-keys.sh
               bash tests/source-setup.sh
-              /opt/bats/bin/bats --formatter tap tests/test_install.bats tests/test_setup-source.bats
+              TEST_INSTALLER_SOURCE=/tmp/installer-under-test.sh /opt/bats/bin/bats --formatter tap tests/*.bats
               bash tests/fetch.sh setup-source.sh setup-source.sh
               sh -n /tmp/installer-under-test.sh
               for test in fetch errors regression; do

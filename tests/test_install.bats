@@ -2,7 +2,7 @@
 
 setup() {
     source "$BATS_TEST_DIRNAME/bats-cli-helpers.bash"
-    setup_cli_test "$BATS_TEST_DIRNAME/../install.sh"
+    setup_cli_test "${TEST_INSTALLER_SOURCE:-$BATS_TEST_DIRNAME/../install.sh}"
 }
 
 @test "help displays usage and exits successfully" {
@@ -213,6 +213,14 @@ setup() {
     ! grep -Fq 'apt-get ' "$TEST_CALLS"
 }
 
+@test "piped yes is not accepted as terminal confirmation" {
+    run sh -c 'printf "yes\n" | sh "$1"' sh "$TEST_SCRIPT"
+
+    [ "$status" -eq 5 ]
+    [[ "$output" == *"ERROR E_CONFIRMATION:"* ]]
+    ! grep -Ev '^(uname|dpkg) ' "$TEST_CALLS"
+}
+
 @test "an unsupported operating system is rejected before package changes" {
     TEST_KERNEL=Darwin
     export TEST_KERNEL
@@ -255,6 +263,37 @@ setup() {
     [ -z "$(find "$BATS_TEST_TMPDIR" -mindepth 1 -maxdepth 1 -name 'run.*' -print -quit)" ]
 }
 
+@test "a checksum mismatch stops before repository installation" {
+    TEST_BAD_CHECKSUM=1
+    export TEST_BAD_CHECKSUM
+
+    run sh "$TEST_SCRIPT" --yes
+
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"ERROR E_CHECKSUM:"*"does not match the expected SHA-256 checksum"* ]]
+    ! grep -Fq 'dpkg --install' "$TEST_CALLS"
+}
+
+@test "a truncated installer cannot execute" {
+    sed '$d' "$TEST_SCRIPT" > "$BATS_TEST_TMPDIR/truncated.sh"
+
+    run sh "$BATS_TEST_TMPDIR/truncated.sh" --yes
+
+    [ "$status" -eq 2 ]
+    [ ! -s "$TEST_CALLS" ]
+}
+
+@test "sudo authentication failure stops before package changes" {
+    TEST_UID=1000 TEST_SUDO_DENIED=1
+    export TEST_UID TEST_SUDO_DENIED
+
+    run sh "$TEST_SCRIPT" --yes
+
+    [ "$status" -eq 4 ]
+    [[ "$output" == *"ERROR E_PRIVILEGE:"* ]]
+    ! grep -Fq 'apt-get ' "$TEST_CALLS"
+}
+
 @test "the default ROS distribution is installed on supported Ubuntu releases" {
     case "$TEST_OS_VERSION" in
         22.04) distro=humble ;;
@@ -272,6 +311,25 @@ setup() {
     [[ "$output" == *"ROS 2 $distro installation completed."* ]]
     grep -Fq "ros-$distro-desktop ros-dev-tools" "$TEST_CALLS"
     [[ "$output" == *"ROS 2 mock help"* ]]
+}
+
+@test "an installed repository package is reused" {
+    case "$TEST_OS_VERSION" in
+        22.04) distro=humble ;;
+        24.04) distro=jazzy ;;
+        26.04) distro=lyrical ;;
+        *) skip "Unsupported test image: Ubuntu $TEST_OS_VERSION" ;;
+    esac
+    mkdir -p "$BATS_TEST_TMPDIR/opt/ros/$distro"
+    printf 'export PATH="%s/bin:$PATH"\n' "$BATS_TEST_TMPDIR" \
+        > "$BATS_TEST_TMPDIR/opt/ros/$distro/setup.sh"
+    export TEST_DPKG_INSTALLED=1
+
+    run sh "$TEST_SCRIPT" --yes
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Using the installed ros2-apt-source package."* ]]
+    ! grep -Eq '^(curl|dpkg --install) ' "$TEST_CALLS"
 }
 
 @test "an APT update failure reports a diagnostic and preserves a detailed log" {
@@ -297,22 +355,12 @@ setup() {
         *) echo "Unsupported test image: Ubuntu $TEST_OS_VERSION" >&2; return 1 ;;
     esac
 
-    rm "$BATS_TEST_TMPDIR/bin/apt-get"
-    cat > "$BATS_TEST_TMPDIR/bin/apt-get" <<'STUB'
-#!/bin/sh
-[ "$LC_ALL" = C ] && [ "$DEBIAN_FRONTEND" = noninteractive ] || exit 97
-printf '%s\n' "$*" >> "$TEST_APT_CALLS"
-printf '%s\n' "$TEST_ERROR" >&2
-exit 100
-STUB
-    chmod +x "$BATS_TEST_TMPDIR/bin/apt-get"
-    export TEST_APT_CALLS="$BATS_TEST_TMPDIR/apt-calls" TEST_ERROR
+    export TEST_FAIL_TOOL=apt-get TEST_FAIL_MATCH=update TEST_FAIL_STATUS=100 TEST_FAIL_MESSAGE
     local code raw hint expected log count=0
     while IFS=$'\t' read -r code raw hint; do
         [[ -n "$code" && "$code" != \#* ]] || continue
-        TEST_ERROR=$raw
+        TEST_FAIL_MESSAGE=$raw
         hint=${hint//DISTRO/$distro}
-        : > "$TEST_APT_CALLS"
         : > "$TEST_CALLS"
 
         run sh -c 'cat "$1" | sh -s -- --yes' sh "$TEST_SCRIPT"
@@ -320,8 +368,8 @@ STUB
         expected="[get-ros2] ERROR $code: Update Ubuntu package indexes failed (exit code: 100). $hint"
         [ "$status" -eq 1 ]
         grep -Fxq -- "$expected" <<< "$output"
-        [ "$(wc -l < "$TEST_APT_CALLS")" -eq 1 ]
-        grep -Fq 'APT::Update::Error-Mode=any' "$TEST_APT_CALLS"
+        [ "$(grep -c '^apt-get ' "$TEST_CALLS")" -eq 1 ]
+        grep -Fq 'APT::Update::Error-Mode=any' "$TEST_CALLS"
         ! grep -Eq '^(curl|locale-gen|add-apt-repository|sudo) |^dpkg --install' "$TEST_CALLS"
         log=$(sed -n 's/^Detailed log: //p' <<< "$output")
         [ -f "$log" ]

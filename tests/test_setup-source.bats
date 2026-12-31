@@ -247,6 +247,21 @@ setup() {
     ! grep -Fq 'apt-get ' "$TEST_CALLS"
 }
 
+@test "piped yes is not accepted as terminal confirmation" {
+    case "$TEST_OS_VERSION" in
+        22.04) distro=humble ;;
+        24.04) distro=jazzy ;;
+        26.04) distro=rolling ;;
+        *) skip "Unsupported test image: Ubuntu $TEST_OS_VERSION" ;;
+    esac
+
+    run sh -c 'printf "yes\n" | sh "$1" --distro "$2"' sh "$TEST_SCRIPT" "$distro"
+
+    [ "$status" -eq 5 ]
+    [[ "$output" == *"ERROR E_CONFIRMATION:"* ]]
+    ! grep -Ev '^(uname|dpkg) ' "$TEST_CALLS"
+}
+
 @test "dry run performs no APT or rosdep changes" {
     case "$TEST_OS_VERSION" in
         22.04) distro=humble ;;
@@ -262,6 +277,24 @@ setup() {
     ! grep -Fq 'apt-get ' "$TEST_CALLS"
     ! grep -Fq 'rosdep ' "$TEST_CALLS"
     [ -z "$(find "$BATS_TEST_TMPDIR" -mindepth 1 -maxdepth 1 -name 'run.*' -print -quit)" ]
+}
+
+@test "sudo through an inconsistent user identity is rejected" {
+    SUDO_USER=developer
+    SUDO_UID=999
+    export SUDO_USER SUDO_UID
+    case "$TEST_OS_VERSION" in
+        22.04) distro=humble ;;
+        24.04) distro=jazzy ;;
+        26.04) distro=rolling ;;
+        *) skip "Unsupported test image: Ubuntu $TEST_OS_VERSION" ;;
+    esac
+
+    run sh "$TEST_SCRIPT" --yes --distro "$distro"
+
+    [ "$status" -eq 4 ]
+    [[ "$output" == *"ERROR E_USER:"*"sudo user identity is inconsistent"* ]]
+    ! grep -Fq 'apt-get ' "$TEST_CALLS"
 }
 
 @test "the explicitly selected stable development environment is prepared on supported Ubuntu" {
@@ -280,6 +313,18 @@ setup() {
     grep -Fq 'locale-gen en_US.UTF-8' "$TEST_CALLS"
     ! grep -Fq 'colcon build' "$TEST_CALLS"
     [ -f "$HOME/rosdep-cache" ]
+}
+
+@test "a matching repository package and source are reused" {
+    printf 'ID=ubuntu\nVERSION_ID=26.04\nVERSION_CODENAME=resolute\n' > "$BATS_TEST_TMPDIR/os-release"
+    printf 'Suites: resolute\n' > "$BATS_TEST_TMPDIR/ros2.sources"
+    export TEST_DPKG_INSTALLED=1 TEST_DPKG_VERSION=1.3.0~resolute
+
+    run sh "$TEST_SCRIPT" --yes --distro rolling
+
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Using the installed ros2-apt-source package for this Ubuntu release."* ]]
+    ! grep -Eq '^(curl|dpkg --install) ' "$TEST_CALLS"
 }
 
 @test "Ubuntu 26.04 defaults to preparing the Rolling environment" {
@@ -313,6 +358,37 @@ setup() {
     [ -f "$log" ]
     grep -Fq "$TEST_FAIL_MESSAGE" "$log"
     ! grep -Fq "source-build environment setup completed" <<< "$output"
+}
+
+@test "a truncated source setup script cannot execute" {
+    sed '$d' "$TEST_SCRIPT" > "$BATS_TEST_TMPDIR/truncated.sh"
+
+    run sh "$BATS_TEST_TMPDIR/truncated.sh" --yes
+
+    [ "$status" -eq 2 ]
+    [ ! -s "$TEST_CALLS" ]
+}
+
+@test "source setup reports tool failures and stops" {
+    printf 'ID=ubuntu\nVERSION_ID=26.04\nVERSION_CODENAME=resolute\n' > "$BATS_TEST_TMPDIR/os-release"
+    local spec tool match code
+    for spec in 'curl --output E_NETWORK' 'rosdep init E_ROSDEP' 'rosdep update E_ROSDEP' 'vcs --version E_TOOLS'; do
+        read -r tool match code <<< "$spec"
+        export TEST_FAIL_TOOL=$tool TEST_FAIL_MATCH=$match
+        TEST_FAIL_MESSAGE='test tool failure'
+        if [[ $tool == curl ]]; then TEST_FAIL_MESSAGE='Connection timed out'; fi
+        export TEST_FAIL_MESSAGE
+        : > "$TEST_CALLS"
+
+        run sh "$TEST_SCRIPT" --yes --distro rolling
+
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"ERROR $code:"* ]]
+        [[ "$output" != *"source-build environment setup completed"* ]]
+        log=$(sed -n 's/^Detailed log: //p' <<< "$output")
+        [ -f "$log" ]
+        [ "$(stat -c %a "$log")" = 600 ]
+    done
 }
 
 @test "APT failure fixtures report exact source-setup diagnostics and stop" {

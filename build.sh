@@ -81,6 +81,11 @@ PKG_OPS='update install upgrade enable_repository'
 # Quoting problems surface here as yq errors on a missing/!str field; the
 # strict helpers below turn those into named build failures.
 
+platform_count=$(yq -r '.platforms | length' "$CONFIG/platforms.yaml") ||
+    fail 'config/platforms.yaml: cannot read platforms[]'
+[ "$platform_count" != 0 ] ||
+    fail 'config/platforms.yaml: missing or empty platforms[] list'
+
 platform_query=$(cat <<'YQ_SCRIPT'
     (.platforms[] as $os |
         if ($os.releases | type) != "!!seq" then
@@ -310,8 +315,9 @@ validate_config() {
                         esac
                         [ "${#p_sha}" -eq 64 ] ||
                             fail "repository configuration sha256 is not 64 characters: $p_id $p_version"
-                        [ -n "$p_distro" ] && [ -n "$p_codename" ] ||
+                        if [ -z "$p_distro" ] || [ -z "$p_codename" ]; then
                             fail "supported row needs distro and codename: $p_id $p_version"
+                        fi
                         case "$#" in
                             0) ;;
                             *) fail "platform_row has unexpected flags: $p_id $p_version" ;;
