@@ -8,6 +8,16 @@ Visit [get-ros2.com](https://get-ros2.com/) for installation commands, supported
 
 **Provided AS IS, WITHOUT WARRANTY OF ANY KIND.**
 
+## Tests
+
+The primary CLI tests use [Bats](https://bats-core.readthedocs.io/) with isolated command stubs:
+
+```sh
+bats tests/*.bats
+```
+
+Release, download, build, cache, and source-build behavior remains covered by focused shell test scripts.
+
 | Ubuntu | Repository CI | Published installer |
 | --- | --- | --- |
 | 22.04 | [![CI Ubuntu 22.04](https://github.com/MrBearing/get-ros2/actions/workflows/ci-ubuntu-22-04.yml/badge.svg?branch=main&event=push)](https://github.com/MrBearing/get-ros2/actions/workflows/ci-ubuntu-22-04.yml) | [![Published Ubuntu 22.04](https://github.com/MrBearing/get-ros2/actions/workflows/published-ubuntu-22-04.yml/badge.svg?branch=main)](https://github.com/MrBearing/get-ros2/actions/workflows/published-ubuntu-22-04.yml) |
@@ -300,6 +310,10 @@ External commands run with `LC_ALL=C`. The installer examines the failed step's 
 | `E_LOG` / `E_COMMAND` / `E_INTERRUPTED` | Log failure, unclassified command failure, or interruption |
 
 Exit codes: `0` for success, `1` for an operation failure, `2` for invalid arguments, `3` for an unsupported environment, `4` for a failed privilege precheck, `5` for missing or declined confirmation, and `129/130/143` for HUP/INT/TERM interruptions. APT updates stop even if only some repositories fail. A command failure is preserved even when `tee` succeeds in the output pipeline.
+
+## Development
+
+`install.sh` and `setup-source.sh` at the repository root are generated. Edit the fragments under `scripts/` or the tables under `config/`, then run `sh build.sh` and commit the result together with your change. See [`scripts/README.md`](scripts/README.md) for the layout, the marker reference, and how to add a supported release or a new operating system.
 
 ## License
 
